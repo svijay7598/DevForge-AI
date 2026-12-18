@@ -1,4 +1,11 @@
-import { ChangeDetectionStrategy, Component, inject, input, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  effect,
+  inject,
+  input,
+  signal,
+} from '@angular/core';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
@@ -120,11 +127,15 @@ export class ProjectFormComponent {
   });
 
   constructor() {
-    // `id` is a route input, so it is available synchronously here.
-    const projectId = this.id();
-    if (projectId) {
-      void this.loadExisting(projectId);
-    }
+    // Route inputs are bound after construction, not during it, so this has
+    // to be an effect rather than a direct read. On the create route there is
+    // no id and nothing to load.
+    effect(() => {
+      const projectId = this.id();
+      if (projectId) {
+        void this.loadExisting(projectId);
+      }
+    });
   }
 
   protected isEdit(): boolean {

@@ -1,5 +1,12 @@
 import { DatePipe } from '@angular/common';
-import { ChangeDetectionStrategy, Component, inject, input, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  effect,
+  inject,
+  input,
+  signal,
+} from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 
@@ -120,7 +127,14 @@ export class ProjectDetailComponent {
   protected readonly error = signal<string | null>(null);
 
   constructor() {
-    void this.load();
+    // Route inputs are bound *after* construction, so reading id() in the
+    // constructor throws for a required input — which the catch below would
+    // then report as "could not load the project", hiding the real cause.
+    // An effect runs once inputs are set, and re-runs if the user navigates
+    // to a different project without the component being recreated.
+    effect(() => {
+      void this.load(this.id());
+    });
   }
 
   protected canUpdate(): boolean {
@@ -175,11 +189,11 @@ export class ProjectDetailComponent {
     }
   }
 
-  private async load(): Promise<void> {
+  private async load(projectId: string): Promise<void> {
     this.loading.set(true);
     this.error.set(null);
     try {
-      this.project.set(await firstValueFrom(this.api.get(this.id())));
+      this.project.set(await firstValueFrom(this.api.get(projectId)));
     } catch (caught) {
       this.error.set(problemMessage(caught, 'Could not load the project.'));
     } finally {
