@@ -3,12 +3,24 @@ import {
   HttpTestingController,
   provideHttpClientTesting,
 } from '@angular/common/http/testing';
-import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { ReadinessResponse } from '@models/health.models';
+import { DashboardStats } from '@models/project.models';
 import { DashboardComponent } from './dashboard.component';
+
+const STATS_URL = '/api/v1/projects/stats';
+
+const EMPTY_STATS: DashboardStats = {
+  total_projects: 0,
+  active_projects: 0,
+  draft_projects: 0,
+  archived_projects: 0,
+  organization_members: 1,
+};
 
 describe('DashboardComponent', () => {
   let fixture: ComponentFixture<DashboardComponent>;
@@ -19,6 +31,9 @@ describe('DashboardComponent', () => {
       imports: [DashboardComponent],
       providers: [
         provideZonelessChangeDetection(),
+        // AuthService injects Router; the dashboard reads the signed-in user
+        // from it for the greeting.
+        provideRouter([]),
         provideHttpClient(),
         provideHttpClientTesting(),
       ],
@@ -28,6 +43,10 @@ describe('DashboardComponent', () => {
   });
 
   afterEach(() => httpMock.verify({ ignoreCancelled: true }));
+
+  function flushStats(stats: DashboardStats = EMPTY_STATS): void {
+    httpMock.expectOne(STATS_URL).flush(stats);
+  }
 
   function flushHealth(report: ReadinessResponse): void {
     fixture.detectChanges();
@@ -51,6 +70,7 @@ describe('DashboardComponent', () => {
         { name: 'redis', status: 'ok', detail: null },
       ],
     });
+    flushStats();
     await fixture.whenStable();
     fixture.detectChanges();
 
@@ -70,6 +90,7 @@ describe('DashboardComponent', () => {
         { name: 'redis', status: 'down', detail: 'ConnectionError' },
       ],
     });
+    flushStats();
     await fixture.whenStable();
     fixture.detectChanges();
 
@@ -86,6 +107,9 @@ describe('DashboardComponent', () => {
     httpMock
       .expectOne('/healthz')
       .error(new ProgressEvent('error'), { status: 0 });
+    httpMock
+      .expectOne(STATS_URL)
+      .error(new ProgressEvent('error'), { status: 0 });
     await fixture.whenStable();
     fixture.detectChanges();
 
@@ -94,9 +118,53 @@ describe('DashboardComponent', () => {
 
   it('displays the backend version once liveness resolves', async () => {
     flushHealth({ status: 'ok', ready: true, components: [] });
+    flushStats();
     await fixture.whenStable();
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain('v0.1.0');
+  });
+
+  it('renders real project counters from the API, not placeholders', async () => {
+    flushHealth({ status: 'ok', ready: true, components: [] });
+    flushStats({
+      total_projects: 7,
+      active_projects: 4,
+      draft_projects: 2,
+      archived_projects: 1,
+      organization_members: 3,
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const text: string = fixture.nativeElement.textContent;
+    expect(text).toContain('Projects');
+    expect(text).toContain('7');
+    expect(text).toContain('Team members');
+    expect(text).toContain('3');
+  });
+
+  it('reports a counter failure without breaking the health panel', async () => {
+    flushHealth({
+      status: 'ok',
+      ready: true,
+      components: [{ name: 'postgres', status: 'ok', detail: null }],
+    });
+    httpMock.expectOne(STATS_URL).flush(
+      {
+        type: 'https://devforge.ai/problems/forbidden',
+        title: 'Forbidden',
+        status: 403,
+        detail: 'You do not have access to this organization.',
+      },
+      { status: 403, statusText: 'Forbidden' },
+    );
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const text: string = fixture.nativeElement.textContent;
+    expect(text).toContain('You do not have access to this organization.');
+    // The health panel is unaffected by a counters failure.
+    expect(text).toContain('PostgreSQL');
   });
 });

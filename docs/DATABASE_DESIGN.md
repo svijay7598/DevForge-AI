@@ -20,6 +20,11 @@ document and its embeddings commit in the same transaction.
 
 One migration per phase, built incrementally. Migration `0001` installs the
 `vector` extension and creates no tables — Phase 1 has no domain model yet.
+Migration `0002` creates the eight identity, tenancy and project tables
+(nine rows in `pg_tables`, counting Alembic's own `alembic_version`).
+
+The metadata carries an explicit `NAMING_CONVENTION`. Without it, autogenerate
+produces unnamed constraints and the drift check becomes noise on every run.
 
 CI runs a **drift check**: it autogenerates a revision and fails if the result
 is non-empty, which catches a model edit that was never migrated.
@@ -29,16 +34,62 @@ boot and are intentionally outside Alembic's control.
 
 ## Schema by phase
 
-### Phase 2 — identity, tenancy, projects
-`organizations` · `users` · `roles` · `permissions` · `user_roles` ·
-`organization_members` · `projects` · `project_members` · `project_settings`
+### Phase 2 — identity, tenancy, projects · **shipped** (migration `0002`)
 
-### Phase 3 — documents
-`documents` · `document_versions` · `document_processing_jobs`
+`organizations` · `users` · `organization_members` · `refresh_tokens` ·
+`projects` · `project_members` · `project_settings` · `audit_logs`
 
-`documents` carries `filename`, `content_type`, `size_bytes`, `checksum`,
-`storage_path`, `status`, `page_count`. Page numbers are preserved during
-extraction because every downstream citation depends on them.
+Two changes from the Phase 0 sketch, both deliberate:
+
+- **No `roles` / `permissions` / `user_roles` tables.** The capability matrix
+  is a dict in `app/models/enums.py`. These are code capabilities, and a role
+  gaining a permission should be a reviewable diff rather than an `UPDATE`
+  statement. A membership row carries a role string; the role's meaning lives
+  in version control.
+- **`refresh_tokens` and `audit_logs` added.** `refresh_tokens` holds
+  `token_hash` (unique), `family_id`, `used_at` and `revoked_at` — the
+  rotation and family-revocation scheme of ADR-0007. `audit_logs` has a
+  nullable `actor_user_id` with `ON DELETE SET NULL`, so removing a user
+  cannot erase the record of what they did.
+
+`projects` has a unique constraint on `(organization_id, slug)` — scoped, not
+global, so two tenants may both own a project called `payments-platform`. It
+soft-deletes via `deleted_at`, which the tenant-scoped repository filters out
+by default.
+
+### Phase 3 — documents · **shipped** (migration `0003`)
+`documents` · `document_pages` · `document_processing_jobs`
+
+Note the difference from the Phase 0 sketch: there is **no
+`document_versions`**. Versioning was deferred — see IMPLEMENTATION_PLAN.md
+— and `document_pages` took its place, because Phase 4 embeds and cites
+*pages*, and a 400-page PDF's text has no business being loaded every time
+someone lists documents.
+
+`documents` carries `filename` (sanitised, display only), `content_type` (what
+we **detected**, not what the client declared), `file_format`, `kind`,
+`size_bytes`, `checksum`, `storage_key`, `status`, `page_count`,
+`character_count`, `pagination_fidelity`, `has_text_layer`, `error_message`
+and `doc_metadata`.
+
+- `UNIQUE (project_id, checksum)` makes re-uploading identical bytes a 409
+  rather than a second row. The repository's duplicate lookup deliberately
+  includes soft-deleted rows, because the constraint does not know about
+  `deleted_at` and the alternative is an `IntegrityError` instead of a clean
+  message.
+- `pagination_fidelity` is the honest-numbering column: `exact` for PDF,
+  `approximate` for DOCX, `none` for text. See
+  [ADR-0009](adr/0009-page-fidelity-and-document-extraction.md).
+- `has_text_layer = false` marks a scan — parsed correctly, contains no
+  selectable text. Distinct from `status = 'failed'`.
+
+`document_pages` is `(document_id, page_number)` unique, 1-based, and carries
+`organization_id` directly: Phase 4 will query pages to build a retrieval
+corpus, and a tenant filter that depends on remembering to join through
+`documents` is a filter that will eventually be forgotten.
+
+`document_processing_jobs` keeps every attempt, successful or not, so “why is
+this document stuck?” is a query rather than a log search.
 
 ### Phase 4 — chunks and embeddings
 `document_chunks` · `knowledge_sources` · `retrieval_history`

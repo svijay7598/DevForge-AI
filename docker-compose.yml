@@ -47,6 +47,14 @@ services:
       # Container-internal addresses override whatever .env has for host use.
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-devforge}:${POSTGRES_PASSWORD:-devforge}@postgres:5432/${POSTGRES_DB:-devforge}
       REDIS_URL: redis://redis:6379/0
+      UPLOAD_STORAGE_PATH: /var/lib/devforge/documents
+    volumes:
+      # Uploaded bytes must be reachable from *both* the API that writes
+      # them and the worker that extracts them. Without a shared volume the
+      # worker would look in its own empty filesystem and fail every
+      # document. A named volume also keeps them outside the image, so a
+      # rebuild does not discard a tenant's uploads.
+      - documents:/var/lib/devforge/documents
     ports:
       - "8000:8000"
     depends_on:
@@ -61,7 +69,17 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: devforge-worker
-    command: ["taskiq", "worker", "app.workers.broker:broker", "--workers", "1"]
+    # Task modules are named explicitly: taskiq imports only the broker
+    # module otherwise, and "documents.process" would never register.
+    command:
+      [
+        "taskiq",
+        "worker",
+        "app.workers.broker:broker",
+        "app.workers.document_tasks",
+        "--workers",
+        "1",
+      ]
     # The image healthcheck probes the HTTP port, which the worker does not
     # serve. Replace it with the dependency the worker actually needs.
     healthcheck:
@@ -79,6 +97,10 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-devforge}:${POSTGRES_PASSWORD:-devforge}@postgres:5432/${POSTGRES_DB:-devforge}
       REDIS_URL: redis://redis:6379/0
+      UPLOAD_STORAGE_PATH: /var/lib/devforge/documents
+    volumes:
+      # The same volume the API writes to; see the note on the api service.
+      - documents:/var/lib/devforge/documents
     depends_on:
       postgres:
         condition: service_healthy
@@ -100,3 +122,4 @@ services:
 volumes:
   pgdata:
   redisdata:
+  documents:

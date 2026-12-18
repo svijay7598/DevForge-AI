@@ -1,0 +1,161 @@
+"""FastAPI dependencies.
+
+This is where a bearer token becomes an :class:`AuthContext`. The membership
+lookup happens on **every request** rather than trusting the role embedded in
+the token: a token minted an hour ago may name a role the user no longer has,
+and revocation that only takes effect at token expiry is not revocation.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated
+
+from fastapi import Depends, Header, Query, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings, get_settings
+from app.core.exceptions import AuthenticationError, AuthorizationError
+from app.core.security import TokenError, decode_access_token
+from app.database.session import get_db
+from app.models.enums import OrganizationRole
+from app.models.identity import User
+from app.repositories.identity_repository import (
+    OrganizationMemberRepository,
+    UserRepository,
+)
+from app.services.authorization import AuthContext
+from app.storage.base import DocumentStorage
+from app.storage.factory import get_document_storage
+
+# auto_error=False so a missing header raises our own RFC 7807 problem rather
+# than FastAPI's default JSON shape, which the frontend does not understand.
+bearer_scheme = HTTPBearer(auto_error=False, description="JWT access token")
+
+SessionDep = Annotated[AsyncSession, Depends(get_db)]
+SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+
+def get_correlation_id(request: Request) -> str | None:
+    return getattr(request.state, "correlation_id", None)
+
+
+CorrelationIdDep = Annotated[str | None, Depends(get_correlation_id)]
+
+
+async def get_current_user(
+    session: SessionDep,
+    settings: SettingsDep,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)] = None,
+) -> User:
+    if credentials is None or not credentials.credentials:
+        raise AuthenticationError("Authentication credentials were not supplied.")
+
+    try:
+        claims = decode_access_token(credentials.credentials, settings=settings)
+    except TokenError as exc:
+        raise AuthenticationError(str(exc)) from exc
+
+    user = await UserRepository(session).get(claims.user_id)
+    if user is None:
+        raise AuthenticationError("Account no longer exists.")
+    if not user.is_active:
+        raise AuthenticationError("This account has been deactivated.")
+    return user
+
+
+CurrentUserDep = Annotated[User, Depends(get_current_user)]
+
+
+async def get_auth_context(
+    session: SessionDep,
+    settings: SettingsDep,
+    user: CurrentUserDep,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)] = None,
+    x_organization_id: Annotated[
+        str | None,
+        Header(
+            alias="X-Organization-ID",
+            description="Act within this organization; defaults to the token's.",
+        ),
+    ] = None,
+) -> AuthContext:
+    """Resolve the caller against exactly one organization.
+
+    The organization may be overridden per request via ``X-Organization-ID``,
+    which is how a user who belongs to several switches between them. The
+    override is still validated against real membership, so the header grants
+    nothing on its own.
+    """
+    organization_id: uuid.UUID | None = None
+
+    if x_organization_id:
+        try:
+            organization_id = uuid.UUID(x_organization_id)
+        except ValueError as exc:
+            raise AuthenticationError("X-Organization-ID is not a valid id.") from exc
+    elif credentials is not None:
+        try:
+            organization_id = decode_access_token(
+                credentials.credentials, settings=settings
+            ).organization_id
+        except TokenError as exc:
+            raise AuthenticationError(str(exc)) from exc
+
+    if organization_id is None:
+        raise AuthorizationError("You do not belong to an organization. Create or join one first.")
+
+    membership = await OrganizationMemberRepository(session).get_membership(
+        user_id=user.id, organization_id=organization_id
+    )
+    if membership is None:
+        # Deliberately 403, not 404: a 404 would reveal which organization ids
+        # are real.
+        raise AuthorizationError("You do not have access to this organization.")
+
+    return AuthContext.build(
+        user=user,
+        organization_id=organization_id,
+        organization_role=OrganizationRole(membership.role),
+    )
+
+
+AuthContextDep = Annotated[AuthContext, Depends(get_auth_context)]
+
+
+StorageDep = Annotated[DocumentStorage, Depends(get_document_storage)]
+
+
+async def get_sse_auth_context(
+    session: SessionDep,
+    settings: SettingsDep,
+    access_token: Annotated[
+        str | None,
+        Query(
+            alias="access_token",
+            description="Access token, for EventSource clients that cannot set headers.",
+        ),
+    ] = None,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)] = None,
+    x_organization_id: Annotated[str | None, Header(alias="X-Organization-ID")] = None,
+) -> AuthContext:
+    """Auth for server-sent event streams.
+
+    The browser's ``EventSource`` cannot set an ``Authorization`` header, so
+    a token in the query string is the only option for it. That is a real
+    cost — query strings land in access logs and proxy logs — so it is
+    accepted **only** on SSE routes, never on the general dependency, and the
+    correlation middleware is the only thing that logs URLs here.
+
+    A header still wins when one is present, so non-browser clients and the
+    test suite never need to put a token in a URL.
+    """
+    if credentials is None and access_token:
+        credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=access_token)
+
+    user = await get_current_user(session, settings, credentials)
+    return await get_auth_context(session, settings, user, credentials, x_organization_id)
+
+
+SseAuthContextDep = Annotated[AuthContext, Depends(get_sse_auth_context)]

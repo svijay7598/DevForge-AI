@@ -1,8 +1,8 @@
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 
+import { AuthService } from '@core/services/auth.service';
 import { ThemeService } from '@core/services/theme.service';
-import { ToastHostComponent } from '@shared/ui/toast-host.component';
 
 interface NavItem {
   readonly path: string;
@@ -21,7 +21,7 @@ interface NavItem {
 @Component({
   selector: 'df-shell',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, ToastHostComponent],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive],
   template: `
     <div class="layout">
       <aside class="sidebar" [class.collapsed]="collapsed()">
@@ -73,6 +73,26 @@ interface NavItem {
             ☰
           </button>
           <div class="spacer"></div>
+
+          @if (auth.user(); as user) {
+            <div class="account">
+              <span class="who">
+                <strong>{{ user.full_name }}</strong>
+                @if (auth.activeOrganization(); as org) {
+                  <small>{{ org.name }} · {{ org.role }}</small>
+                }
+              </span>
+              <button
+                type="button"
+                class="df-btn"
+                (click)="signOut()"
+                [disabled]="signingOut()"
+              >
+                {{ signingOut() ? 'Signing out…' : 'Sign out' }}
+              </button>
+            </div>
+          }
+
           <button
             type="button"
             class="df-btn"
@@ -87,8 +107,6 @@ interface NavItem {
           <router-outlet />
         </main>
       </div>
-
-      <df-toast-host />
     </div>
   `,
   styles: [
@@ -140,6 +158,11 @@ interface NavItem {
         background: var(--surface-1);
       }
       .spacer { flex: 1; }
+      .account { display: flex; align-items: center; gap: 0.7rem; }
+      .who { display: flex; flex-direction: column; line-height: 1.2; text-align: right; }
+      .who strong { font-size: 0.84rem; }
+      .who small { color: var(--text-3); font-size: 0.72rem; text-transform: capitalize; }
+      @media (max-width: 620px) { .who { display: none; } }
       .content { padding: 1.4rem 1.6rem; flex: 1; }
       @media (max-width: 760px) {
         .sidebar { width: 68px; }
@@ -149,11 +172,12 @@ interface NavItem {
   ],
 })
 export class ShellComponent {
+  protected readonly auth = inject(AuthService);
   protected readonly theme = inject(ThemeService);
   protected readonly collapsed = signal(false);
 
   /** Raise as each phase lands; nav items at or below this are enabled. */
-  protected readonly currentPhase = 1;
+  protected readonly currentPhase = 3;
 
   protected readonly navItems: readonly NavItem[] = [
     { path: '/dashboard', label: 'Dashboard', phase: 1 },
@@ -172,6 +196,17 @@ export class ShellComponent {
     { path: '/llm-configuration', label: 'LLM Configuration', phase: 10 },
     { path: '/analytics', label: 'Analytics', phase: 11 },
   ];
+
+  protected readonly signingOut = signal(false);
+
+  protected async signOut(): Promise<void> {
+    this.signingOut.set(true);
+    try {
+      await this.auth.logout();
+    } finally {
+      this.signingOut.set(false);
+    }
+  }
 
   protected toggleSidebar(): void {
     this.collapsed.update((v) => !v);
