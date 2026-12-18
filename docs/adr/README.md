@@ -13,3 +13,4 @@ decision, consequences — including the bad ones.
 | [0006](0006-pgvector-in-the-primary-database.md) | pgvector in the primary database | Accepted |
 | [0007](0007-refresh-token-rotation-and-storage.md) | Refresh token rotation, family revocation, and token storage | Accepted |
 | [0008](0008-tenant-isolation-in-the-repository-layer.md) | Tenant isolation lives in the repository layer | Accepted |
+| [0009](0009-page-fidelity-and-document-extraction.md) | Page numbers carry a stated fidelity | Accepted |

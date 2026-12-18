@@ -11,7 +11,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Header, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +26,8 @@ from app.repositories.identity_repository import (
     UserRepository,
 )
 from app.services.authorization import AuthContext
+from app.storage.base import DocumentStorage
+from app.storage.factory import get_document_storage
 
 # auto_error=False so a missing header raises our own RFC 7807 problem rather
 # than FastAPI's default JSON shape, which the frontend does not understand.
@@ -120,3 +122,40 @@ async def get_auth_context(
 
 
 AuthContextDep = Annotated[AuthContext, Depends(get_auth_context)]
+
+
+StorageDep = Annotated[DocumentStorage, Depends(get_document_storage)]
+
+
+async def get_sse_auth_context(
+    session: SessionDep,
+    settings: SettingsDep,
+    access_token: Annotated[
+        str | None,
+        Query(
+            alias="access_token",
+            description="Access token, for EventSource clients that cannot set headers.",
+        ),
+    ] = None,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)] = None,
+    x_organization_id: Annotated[str | None, Header(alias="X-Organization-ID")] = None,
+) -> AuthContext:
+    """Auth for server-sent event streams.
+
+    The browser's ``EventSource`` cannot set an ``Authorization`` header, so
+    a token in the query string is the only option for it. That is a real
+    cost — query strings land in access logs and proxy logs — so it is
+    accepted **only** on SSE routes, never on the general dependency, and the
+    correlation middleware is the only thing that logs URLs here.
+
+    A header still wins when one is present, so non-browser clients and the
+    test suite never need to put a token in a URL.
+    """
+    if credentials is None and access_token:
+        credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=access_token)
+
+    user = await get_current_user(session, settings, credentials)
+    return await get_auth_context(session, settings, user, credentials, x_organization_id)
+
+
+SseAuthContextDep = Annotated[AuthContext, Depends(get_sse_auth_context)]

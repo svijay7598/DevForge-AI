@@ -38,6 +38,17 @@ dependencies = [
     "redis>=8.2,<9",
     "taskiq>=0.13",
     "taskiq-redis>=1.2",
+
+    # ---- Document extraction ----
+    # PyMuPDF gives per-page text, which is what makes a citation
+    # verifiable later. python-docx has no concept of a page; see
+    # docs/adr/0009 for how that is handled honestly rather than faked.
+    # Pinned below 2.x deliberately: PyMuPDF 2 hard-depends on
+    # pymupdf-layout -> onnxruntime, numpy and protobuf, which is a few
+    # hundred MB of ML runtime we do not use. Per-page text extraction is
+    # all Phase 3 needs. Revisit if a later phase wants layout analysis.
+    "pymupdf>=1.26,<2",
+    "python-docx>=1.2",
 ]
 
 [project.optional-dependencies]
@@ -163,4 +174,36 @@ name = "C4: LLM layer is independent of its callers"
 type = "forbidden"
 source_modules = ["app.llm"]
 forbidden_modules = ["app.agents", "app.orchestrator", "app.api"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+# Storage is a leaf. It knows about bytes and keys, not about documents,
+# users or permissions — which is what makes swapping the local backend for
+# S3 a one-class change rather than an audit of the whole upload path.
+name = "C5: Storage is a leaf"
+type = "forbidden"
+source_modules = ["app.storage"]
+forbidden_modules = [
+    "app.api",
+    "app.services",
+    "app.repositories",
+    "app.database",
+    "app.models",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+# Extraction is pure functions over bytes. No database, no network, no LLM —
+# which is what lets it be tested against real fixture files with nothing
+# else running.
+name = "C6: Extraction touches no infrastructure"
+type = "forbidden"
+source_modules = ["app.rag.extraction"]
+forbidden_modules = [
+    "app.api",
+    "app.services",
+    "app.repositories",
+    "app.database",
+    "app.storage",
+]
 allow_indirect_imports = true

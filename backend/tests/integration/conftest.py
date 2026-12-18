@@ -9,6 +9,7 @@ exactly the same path: start the stack, run pytest.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
 import psycopg
@@ -24,6 +25,9 @@ TEST_DB_URL = BASE_ENV["DATABASE_URL"]
 # statement readable and makes an accidental omission obvious in review.
 TENANT_TABLES = (
     "audit_logs",
+    "document_pages",
+    "document_processing_jobs",
+    "documents",
     "refresh_tokens",
     "project_settings",
     "project_members",
@@ -118,3 +122,57 @@ async def _dispose_engine_between_tests() -> AsyncIterator[None]:
     from app.database.session import dispose_engine
 
     await dispose_engine()
+
+
+@pytest.fixture
+def document_storage(tmp_path: Path):  # type: ignore[no-untyped-def]
+    """Storage rooted in a per-test temporary directory.
+
+    Tests must never write into the real upload root: a failing test would
+    leave files behind, and a passing one would make the suite's effect on
+    the filesystem depend on how often it had been run.
+    """
+    from app.storage.local import LocalDocumentStorage
+
+    return LocalDocumentStorage(tmp_path / "documents")
+
+
+@pytest.fixture
+def document_app(app, document_storage, monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
+    """The API with storage redirected and extraction run inline.
+
+    Extraction normally happens in a taskiq worker. Rather than stand one up
+    — which would make these tests depend on Redis delivery timing and turn
+    assertions into sleeps — the enqueue is replaced with a direct call to
+    the very same :func:`process_document` the worker runs. The code path
+    under test is therefore identical; only the transport is not.
+    """
+    import uuid as _uuid
+
+    from app.database.session import session_scope
+    from app.storage.factory import get_document_storage
+    from app.workers import document_tasks
+
+    app.dependency_overrides[get_document_storage] = lambda: document_storage
+
+    async def run_inline(document_id: str, job_id: str) -> None:
+        async with session_scope() as session:
+            await document_tasks.process_document(
+                session,
+                document_id=_uuid.UUID(document_id),
+                job_id=_uuid.UUID(job_id),
+                storage=document_storage,
+            )
+
+    monkeypatch.setattr(document_tasks.process_document_task, "kiq", run_inline, raising=True)
+    yield app
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def document_client(document_app):  # type: ignore[no-untyped-def]
+    from httpx import ASGITransport, AsyncClient
+
+    transport = ASGITransport(app=document_app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac

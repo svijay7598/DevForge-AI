@@ -86,7 +86,37 @@ export const routes: Routes = [
                 (m) => m.ProjectFormComponent,
               ),
           },
+          {
+            // Documents are listed under their project, because that is the
+            // only scope in which the list means anything.
+            path: ':id/documents',
+            title: 'Documents · DevForge AI',
+            loadComponent: () =>
+              import('@features/documents/document-list.component').then(
+                (m) => m.DocumentListComponent,
+              ),
+          },
         ],
+      },
+      {
+        path: 'documents',
+        pathMatch: 'full',
+        title: 'Documents · DevForge AI',
+        loadComponent: () =>
+          import('@features/documents/document-hub.component').then(
+            (m) => m.DocumentHubComponent,
+          ),
+      },
+      {
+        // A document is addressable on its own: it already knows its
+        // project, so a citation can link straight to it without the
+        // caller having to know where it lives.
+        path: 'documents/:id',
+        title: 'Document · DevForge AI',
+        loadComponent: () =>
+          import('@features/documents/document-detail.component').then(
+            (m) => m.DocumentDetailComponent,
+          ),
       },
       {
         path: '**',

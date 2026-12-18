@@ -147,3 +147,58 @@ def permissions_for_org_role(role: OrganizationRole) -> frozenset[Permission]:
 
 def permissions_for_project_role(role: ProjectRole) -> frozenset[Permission]:
     return PROJECT_ROLE_PERMISSIONS[role]
+
+
+class DocumentStatus(StrEnum):
+    """Lifecycle of an uploaded document.
+
+    ``PENDING`` means the bytes are stored but nothing has read them yet.
+    Extraction happens in a worker, so the API can answer immediately and the
+    UI can show progress.
+    """
+
+    PENDING = "pending"
+    PROCESSING = "processing"
+    READY = "ready"
+    FAILED = "failed"
+
+
+class DocumentKind(StrEnum):
+    """What the document *is*, as declared by the uploader.
+
+    Not the file format — that is ``content_type``. This is the business
+    classification the requirement agents will route on in Phase 6.
+    """
+
+    BRD = "brd"
+    SRS = "srs"
+    FRD = "frd"
+    API_SPEC = "api_spec"
+    DB_SPEC = "db_spec"
+    OTHER = "other"
+
+
+class PaginationFidelity(StrEnum):
+    """How much a page number can be trusted.
+
+    This exists because every citation in Phases 4-6 points at a page, and a
+    page number that was invented is worse than no page number at all.
+
+    * ``EXACT`` — the format stores pages and the extractor read them. PDF.
+    * ``APPROXIMATE`` — the format has no pages, but the author left explicit
+      page breaks and we numbered the blocks between them. DOCX.
+    * ``NONE`` — the format has no pagination concept whatsoever. Plain text
+      and Markdown. The whole document is page 1 and callers must not imply
+      otherwise.
+    """
+
+    EXACT = "exact"
+    APPROXIMATE = "approximate"
+    NONE = "none"
+
+
+class ProcessingJobStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"

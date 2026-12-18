@@ -43,6 +43,13 @@ WORKDIR /app
 
 COPY --from=builder --chown=devforge:devforge /app /app
 
+# The document volume mounts here. The directory has to exist in the image
+# and be owned by the runtime user: Docker seeds a fresh named volume from
+# whatever is at the mount point, and a volume created at a path the image
+# does not have ends up root-owned and unwritable by a non-root process.
+RUN mkdir -p /var/lib/devforge/documents \
+    && chown -R devforge:devforge /var/lib/devforge
+
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1

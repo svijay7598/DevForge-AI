@@ -38,6 +38,9 @@ import { PROJECT_STYLES } from './project.styles';
           <p>{{ item.description || 'No description yet.' }}</p>
         </div>
         <div class="spacer"></div>
+        <a class="df-btn-quiet" [routerLink]="['/projects', item.id, 'documents']">
+          Documents
+        </a>
         @if (canUpdate()) {
           <a class="df-btn-quiet" [routerLink]="['/projects', item.id, 'edit']">
             Edit

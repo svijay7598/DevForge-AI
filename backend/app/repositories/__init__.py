@@ -2,6 +2,11 @@
 
 from app.repositories.audit_repository import AuditRepository
 from app.repositories.base import Repository, TenantScopedRepository
+from app.repositories.document_repository import (
+    DocumentPageRepository,
+    DocumentProcessingJobRepository,
+    DocumentRepository,
+)
 from app.repositories.identity_repository import (
     OrganizationMemberRepository,
     OrganizationRepository,
@@ -16,6 +21,9 @@ from app.repositories.project_repository import (
 
 __all__ = [
     "AuditRepository",
+    "DocumentPageRepository",
+    "DocumentProcessingJobRepository",
+    "DocumentRepository",
     "OrganizationMemberRepository",
     "OrganizationRepository",
     "ProjectMemberRepository",

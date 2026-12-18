@@ -8,11 +8,16 @@ produce structured requirements, architecture, schemas, API specifications,
 code, reviews and validation reports. A human approves at every meaningful
 checkpoint.
 
-> **Status: Phase 2 (Authentication and project management) complete.** You can
-> create an account, sign in, and manage projects inside your own organisation,
-> with tenant isolation enforced in the repository layer. No AI agents exist
-> yet — see [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for what
-> each phase delivers and in what order.
+> **Status: Phase 3 (Document management) complete.** You can create an
+> account, manage projects inside your own organisation with tenant isolation
+> enforced in the repository layer, and upload BRD/SRS/FRD documents as PDF,
+> Word, Markdown or plain text. Uploads are validated by content as well as by
+> name, extracted in a background worker, and their status streams back live.
+> Page numbers carry a stated fidelity — `exact`, `approximate` or `none` —
+> so the citations Phase 4 builds on them can be trusted or hedged honestly.
+> No AI agents exist yet — see
+> [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for what each
+> phase delivers and in what order.
 
 ---
 

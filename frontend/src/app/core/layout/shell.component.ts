@@ -177,7 +177,7 @@ export class ShellComponent {
   protected readonly collapsed = signal(false);
 
   /** Raise as each phase lands; nav items at or below this are enabled. */
-  protected readonly currentPhase = 2;
+  protected readonly currentPhase = 3;
 
   protected readonly navItems: readonly NavItem[] = [
     { path: '/dashboard', label: 'Dashboard', phase: 1 },

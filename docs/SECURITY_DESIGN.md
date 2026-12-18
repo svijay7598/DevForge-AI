@@ -113,12 +113,73 @@ Generated code is treated as hostile input.
 - Sensitive actions require explicit human approval.
 - An LLM is never permitted to run arbitrary shell commands.
 
-## 7. Uploads
+## 7. Uploads — shipped in Phase 3
 
-- Extension **and** magic-byte validation — never trust the declared MIME type.
-- Size limits enforced before the file is read into memory.
-- Stored outside the web root, served only through authorised endpoints.
-- Filenames sanitised; the stored name is generated, never the user's.
+The controls, and what each one is actually for.
+
+**Extension allow-list, then magic bytes, then agreement between them.**
+An allow-list rather than a deny-list, so a format nobody considered is
+refused by default. The client's declared `Content-Type` is never consulted:
+it is a string the client chose and carries no evidence. What we store as the
+content type is what we detected from the leading bytes. A `.pdf` whose bytes
+are a ZIP is rejected with `content_mismatch` — that case is the whole
+reason the check exists.
+
+Sniffing is pure Python (`app/utils/file_types.py`), deliberately not
+`python-magic`: that needs the `libmagic` native library, a per-platform
+install that would break a fresh Windows clone, and we recognise exactly four
+formats. A general-purpose identifier would be more attack surface for less
+benefit.
+
+**The size cap is enforced while streaming.** `len(await file.read())` would
+mean a 2 GB upload is resident before the limit is consulted, and a handful of
+concurrent requests would be a denial of service. `LocalDocumentStorage.save`
+aborts and deletes the partial file the moment the cap is passed — and on a
+client disconnect or disk error too, since a partial file left behind is
+indistinguishable from a real document.
+
+**The uploader never names a file.** The storage key is
+`{organization_id}/{project_id}/{uuid4}`. No part of the client's filename
+reaches the path, so there is nothing for `../` to traverse — the class of
+bug is removed rather than filtered for. `_path_for` still refuses a key that
+escapes the root, because a bad migration or a hand-edited row should raise
+rather than read `/etc/passwd`. The sanitised filename is kept for display and
+for the download header only.
+
+**Downloads are attachments, and never sniffed.** `Content-Disposition:
+attachment` plus `X-Content-Type-Options: nosniff`. Rendering an uploaded
+file inline in our own origin would be stored XSS. The filename in the header
+is stripped to printable ASCII with quotes and backslashes removed, so it
+cannot close the parameter or start a new header.
+
+**Stored outside any web root.** nginx serves `frontend/dist` and knows
+nothing about the document directory, so the only way to the bytes is an
+authorised API route that re-checks `document:read` against the document's
+project.
+
+**Parsing happens in the worker, not the request.** Extraction runs
+third-party C libraries over attacker-supplied bytes; the blast radius of a
+parser bug should be a worker process, not the process serving every other
+tenant. Parser error text never reaches the user either — it can quote the
+bytes it choked on, and those bytes are confidential document content. The
+user gets a generic sentence; the detail goes to the log.
+
+**Extracted text is data.** `doc_metadata` holds the title and author the file
+claims. It is uploader-controlled, rendered as text, and never interpreted —
+the same rule §4 states for retrieved content, applied at the point of
+ingestion.
+
+### Accepted gaps in uploads
+
+- **No antivirus scan.** A malicious PDF is stored as-is. The mitigations are
+  that it is never executed, never served inline, never written under a name
+  the uploader chose, and only ever handed to a text extractor. ClamAV or a
+  cloud scanner belongs in the pipeline before a production deployment.
+- **No archive-bomb limit beyond the byte cap.** A DOCX is a ZIP; a crafted
+  one could expand far beyond its compressed size. `python-docx` reads it
+  lazily, but the ceiling is not explicitly enforced.
+- **Deletion is not a secure wipe.** The file is unlinked; the blocks are not
+  overwritten.
 
 ## 8. Transport and API
 
@@ -138,7 +199,7 @@ Generated code is treated as hostile input.
   `npm audit` report advisories.
 - Containers run as a non-root user.
 
-## 10. Known gaps at Phase 2
+## 10. Known gaps at Phase 3
 
 Stated plainly, because an unstated gap is worse than a known one:
 
@@ -158,6 +219,14 @@ Stated plainly, because an unstated gap is worse than a known one:
   production deployment.
 - **No account lockout** after repeated failures.
 - The sandbox described in §6 is designed, not built — Phase 9.
+- **The SSE status stream accepts an access token in the query string.**
+  `EventSource` cannot set an `Authorization` header, so there is no
+  alternative for a browser. Query strings reach access logs and proxy
+  logs. The concession is scoped to that one route — every other endpoint
+  still requires the header — and the token is the short-lived access
+  token, never the refresh token. A `fetch`-based reader with a header
+  would remove it, at the cost of hand-parsing SSE framing.
+- Upload-specific gaps are listed at the end of §7.
 
 At boot, `validate_runtime_settings` refuses to start a production deployment
 with a missing or short `JWT_SECRET`, a missing `DEVFORGE_MASTER_KEY`, or

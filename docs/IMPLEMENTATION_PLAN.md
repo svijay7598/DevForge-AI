@@ -85,12 +85,77 @@ eslint clean · 4/4 import contracts kept · zero migration drift · all five
 containers healthy · end-to-end register → project → archive, tenant
 isolation and refresh-family revocation exercised over real HTTP.
 
-## Phase 3 — document management
+## Phase 3 — delivered
 
-Upload with extension *and* magic-byte validation, size limits, PyMuPDF and
-python-docx extraction, versioning, background processing jobs, SSE status.
+Upload with extension *and* magic-byte validation, a streamed size cap,
+PyMuPDF and python-docx extraction, background processing jobs, and live
+status over server-sent events.
 
-**Watch:** page-number fidelity. Every citation downstream depends on it.
+**The stated risk, and how it was discharged.** The risk was page-number
+fidelity: every citation from Phase 4 onwards inherits it, and a page number
+that is quietly wrong is worse than no page number at all. The answer is not
+to make the numbers better — a DOCX genuinely has no pages — but to make
+the system say how much each number can be trusted. `PaginationFidelity` is
+`exact` for PDF, `approximate` for DOCX, `none` for text, and it travels
+with the pages through the API into the UI, which renders “Page 3”,
+“Page ~3” and “Section 3” accordingly. Verified against real generated
+fixture files rather than mocks — a mocked PyMuPDF would prove nothing about
+page numbering. See [ADR-0009](adr/0009-page-fidelity-and-document-extraction.md).
+
+### What shipped
+
+- **Upload validation** (`app/services/upload_validation.py`,
+  `app/utils/file_types.py`). Extension allow-list, then magic-byte sniffing,
+  then agreement between the two. The client's declared `Content-Type` is
+  never consulted; what we store is what we detected. Filenames are
+  sanitised for display only — the storage key is generated, so there is no
+  path for `../` to traverse.
+- **Streamed storage** (`app/storage/`). The size cap is enforced while
+  writing, not after the body is resident, and a partial file is removed on
+  abort, size overrun or client disconnect alike.
+- **Extraction** (`app/rag/extraction/`). Pure functions over bytes — no
+  database, no network, no LLM — so they test against real files. Blank PDF
+  pages are kept so numbering never shifts; an encrypted PDF is refused
+  distinctly because that is the one failure a user can fix; a scan is a
+  success with `has_text_layer = false`, not a failure.
+- **Migration `0003`** — `documents`, `document_pages`,
+  `document_processing_jobs`.
+- **Worker** (`app/workers/document_tasks.py`). Extraction runs off the
+  request: a 400-page PDF should not hold a connection open, and parsing
+  hostile input belongs somewhere that is not also serving every other
+  tenant. A parser error never reaches the user — it can quote the bytes it
+  choked on, and those bytes are confidential.
+- **API** — upload, list, detail, pages, download, reclassify, delete,
+  reprocess, stats, and an SSE status stream.
+- **Frontend** — drag-and-drop upload, a document list that updates itself
+  over SSE, a page viewer that states its fidelity, download, retry and
+  delete.
+
+### Decisions recorded
+
+- [ADR-0009](adr/0009-page-fidelity-and-document-extraction.md) — page
+  numbers carry a stated fidelity; PyMuPDF pinned below 2.x.
+
+### What this phase does **not** include
+
+- **No versioning.** The Phase 0 sketch promised `document_versions`. What
+  shipped instead is a duplicate-content constraint: re-uploading identical
+  bytes to a project is a 409, and a changed document is a new upload. A
+  version chain is worth building when something downstream needs to answer
+  “which version did this requirement come from” — that is Phase 6, and it
+  will want to link versions to requirements rather than merely store them.
+- **No OCR.** A scanned PDF is marked `has_text_layer = false` and says so.
+  The flag is the signal a later OCR step would trigger on.
+- **No antivirus scan.** Noted in `SECURITY_DESIGN.md` §7 as an accepted gap
+  with its mitigations — files are never executed, never served inline, and
+  never written under a client-supplied name.
+
+### Verified
+
+307 backend tests (94.9% coverage, gate 70%) · 95 frontend tests · ruff,
+mypy, eslint clean · 6/6 import contracts kept · zero migration drift ·
+extraction asserted against real PDF and DOCX fixtures including a blank
+middle page, an encrypted file and a scan with no text layer.
 
 ## Phase 4 — traditional RAG · first milestone
 
