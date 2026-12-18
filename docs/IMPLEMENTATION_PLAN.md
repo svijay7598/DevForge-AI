@@ -9,7 +9,7 @@ runs, is tested, and is honestly described.
 |---|---|---|
 | 0 | Architecture and documentation | **Done** |
 | 1 | Foundation | **Done** |
-| 2 | Authentication and project management | Not started |
+| 2 | Authentication and project management | **Done** |
 | 3 | Document management | Not started |
 | 4 | Traditional RAG — *first end-to-end milestone* | Not started |
 | 5 | Agentic RAG | Not started |
@@ -34,13 +34,56 @@ runs, is tested, and is honestly described.
 - Four `import-linter` contracts enforced in CI.
 - 49 backend tests, 18 frontend tests, ruff, mypy, eslint, gitleaks, bandit.
 
-## Phase 2 — authentication and project management
+## Phase 2 — delivered
 
 JWT access/refresh, RBAC, organisation and project tenancy, project CRUD and
 settings, Angular guards and project screens.
 
-**Watch:** tenant isolation belongs in the repository layer. A route guard is
-a UX affordance, not a security control.
+**The stated risk, and how it was discharged.** Tenant isolation belongs in
+the repository layer; a route guard is a UX affordance, not a security
+control. `TenantScopedRepository.scoped()` pins `organization_id` before any
+other filter, and `get()` is overridden so that `session.get()` — which would
+bypass the filter entirely — cannot be reached by accident. Thirteen
+integration tests in `tests/integration/test_tenant_isolation.py` drive real
+HTTP across two real organisations to prove it from the outside.
+
+### What shipped
+
+- **Backend.** `argon2id` password hashing; access tokens signed HS256 with an
+  algorithm allow-list; refresh-token **rotation with family revocation**,
+  stored only as SHA-256 hashes. `AuthContext` is rebuilt per request from a
+  live membership lookup, never from the role baked into the token.
+  Organisation and project role matrices live in code, not database rows, so
+  a role gaining a permission is a reviewable diff.
+- **Migration `0002`** — organisations, users, organisation members, refresh
+  tokens, projects, project members, project settings, audit log.
+- **Frontend.** `AuthService` on signals, login and register screens, route
+  guards, a token interceptor with single-flight refresh-and-retry, the
+  projects feature (list, create, edit, detail, archive), and a dashboard
+  showing real counters from `GET /api/v1/projects/stats`.
+
+### Status codes, chosen deliberately
+
+| Situation | Status | Why |
+|---|---|---|
+| Another tenant's project | **404** | A 403 would confirm the id names something real. |
+| An organisation you are not in | **403** | The caller supplied the id, so there is nothing to conceal, and a 404 would be a misleading "no such organisation". |
+| Wrong password / unknown email | **401, identical body** | Distinguishing them is a free account-enumeration oracle. |
+| Replayed refresh token | **401, whole family revoked** | Reuse means the token leaked. |
+
+### Decisions recorded
+
+- [ADR-0007](adr/0007-refresh-token-rotation-and-storage.md) — token storage
+  and rotation, including why the access token never touches disk.
+- [ADR-0008](adr/0008-tenant-isolation-in-the-repository-layer.md) — why
+  isolation is a repository concern.
+
+### Verified
+
+169 backend tests (93% coverage, gate 70%) · 52 frontend tests · ruff, mypy,
+eslint clean · 4/4 import contracts kept · zero migration drift · all five
+containers healthy · end-to-end register → project → archive, tenant
+isolation and refresh-family revocation exercised over real HTTP.
 
 ## Phase 3 — document management
 

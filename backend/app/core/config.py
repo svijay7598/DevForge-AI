@@ -158,3 +158,44 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Process-wide cached settings singleton."""
     return Settings()
+
+
+MIN_SECRET_BYTES = 32
+
+
+class ConfigurationError(RuntimeError):
+    """Raised at startup when a deployment is unsafely configured."""
+
+
+def validate_runtime_settings(settings: Settings) -> list[str]:
+    """Check deployment-critical settings.
+
+    Returns a list of problems. In production the caller refuses to start; in
+    development they are logged as warnings so a new contributor is not
+    blocked by a missing secret on their first `make dev`.
+
+    HS256 with a key shorter than the hash output does not provide the
+    security the algorithm claims (RFC 7518 §3.2), which is why length is
+    checked and not merely presence.
+    """
+    problems: list[str] = []
+
+    jwt_secret = settings.jwt_secret.get_secret_value()
+    if not jwt_secret:
+        problems.append("JWT_SECRET is not set; authentication cannot work.")
+    elif len(jwt_secret.encode("utf-8")) < MIN_SECRET_BYTES:
+        problems.append(
+            f"JWT_SECRET is shorter than {MIN_SECRET_BYTES} bytes, which is below "
+            "the minimum for HS256. Generate one with: "
+            'python -c "import secrets; print(secrets.token_urlsafe(64))"'
+        )
+
+    if settings.is_production:
+        if not settings.devforge_master_key.get_secret_value():
+            problems.append(
+                "DEVFORGE_MASTER_KEY is not set; provider credentials cannot be encrypted at rest."
+            )
+        if "*" in settings.cors_origins:
+            problems.append("CORS_ORIGINS must not be '*' in production.")
+
+    return problems

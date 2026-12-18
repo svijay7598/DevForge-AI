@@ -8,10 +8,11 @@ produce structured requirements, architecture, schemas, API specifications,
 code, reviews and validation reports. A human approves at every meaningful
 checkpoint.
 
-> **Status: Phase 1 (Foundation) complete.** The platform runs, is tested and
-> is observable end to end. No AI agents exist yet — see
-> [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for what each
-> phase delivers and in what order.
+> **Status: Phase 2 (Authentication and project management) complete.** You can
+> create an account, sign in, and manage projects inside your own organisation,
+> with tenant isolation enforced in the repository layer. No AI agents exist
+> yet — see [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for what
+> each phase delivers and in what order.
 
 ---
 
@@ -33,11 +34,22 @@ make check-tools        # or: .\make.ps1 check-tools
 ## Quick start
 
 ```bash
-cp .env.example .env    # then fill in what you need; all LLM keys may stay blank
+cp .env.example .env    # all LLM keys may stay blank
+
+# JWT_SECRET has no default, by design — generate one:
+python -c "import secrets; print(secrets.token_urlsafe(64))"
+#   ...and paste it into JWT_SECRET= in .env
+
 make setup              # install backend + frontend dependencies
 make dev                # build and start the stack
 make migrate            # apply database migrations
 ```
+
+Without `JWT_SECRET` the API starts but every sign-in returns 500, and the
+startup log says so by name. In production the same check refuses to start at
+all rather than running unauthenticatable. Open http://localhost:4200 and
+create the first account — registration also creates your organisation and
+makes you its owner.
 
 | Service | URL |
 |---|---|
@@ -86,6 +98,10 @@ with no credentials, no network and no database. See
 ## Security
 
 - `.env` is git-ignored and was committed to `.gitignore` before any other file.
+- Passwords are hashed with `argon2id`. Access tokens live 30 minutes and are
+  held in browser memory only; refresh tokens rotate on every use, are stored
+  as SHA-256 hashes, and replaying one revokes the whole token family.
+- Tenant isolation is enforced in the repository layer, not in route guards.
 - Provider API keys are never returned by the API after being saved, and never
   reach the browser.
 - Generated code is **never executed on the host** — see

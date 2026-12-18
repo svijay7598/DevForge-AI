@@ -8,7 +8,7 @@ exactly the same path: start the stack, run pytest.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from urllib.parse import urlparse, urlunparse
 
 import psycopg
@@ -19,6 +19,19 @@ from alembic.config import Config
 from tests.conftest import BASE_ENV
 
 TEST_DB_URL = BASE_ENV["DATABASE_URL"]
+
+# Child tables first is not required under CASCADE, but listing them keeps the
+# statement readable and makes an accidental omission obvious in review.
+TENANT_TABLES = (
+    "audit_logs",
+    "refresh_tokens",
+    "project_settings",
+    "project_members",
+    "projects",
+    "organization_members",
+    "organizations",
+    "users",
+)
 
 
 def _sync_url(async_url: str) -> str:
@@ -34,10 +47,20 @@ def _database_name(url: str) -> str:
     return urlparse(url).path.lstrip("/")
 
 
+@pytest.fixture(scope="session")
+def test_database_url(_test_environment: None) -> str:
+    """Sync URL of the test database.
+
+    Depends on ``_test_environment`` so that the session environment is pinned
+    before anything here can cause ``Settings`` to be built.
+    """
+    return _sync_url(TEST_DB_URL)
+
+
 @pytest.fixture(scope="session", autouse=True)
-def provision_test_database() -> Iterator[None]:
+def provision_test_database(test_database_url: str) -> Iterator[None]:
     """Create and migrate the test database once per session."""
-    sync_url = _sync_url(TEST_DB_URL)
+    sync_url = test_database_url
     target_db = _database_name(sync_url)
     # 'postgres' always exists and is never the target, so it is a safe
     # maintenance connection for CREATE DATABASE.
@@ -63,3 +86,35 @@ def provision_test_database() -> Iterator[None]:
     command.upgrade(alembic_cfg, "head")
 
     yield
+
+
+@pytest.fixture(autouse=True)
+def clean_tenant_tables(provision_test_database: None, test_database_url: str) -> None:
+    """Truncate tenant data between tests.
+
+    Each test builds the accounts it needs, so leftover rows from a previous
+    test would make failures order-dependent and hard to read.
+
+    This deliberately uses a short-lived *synchronous* psycopg connection
+    rather than the application's async engine. Two reasons: it cannot
+    instantiate ``Settings`` and so cannot win the caching race described in
+    the root conftest, and it never puts a pooled connection on a per-test
+    event loop that is about to be closed.
+    """
+    statement = f"TRUNCATE {', '.join(TENANT_TABLES)} RESTART IDENTITY CASCADE"
+    with psycopg.connect(test_database_url, autocommit=True) as conn:
+        conn.execute(statement)  # type: ignore[arg-type]
+
+
+@pytest.fixture(autouse=True)
+async def _dispose_engine_between_tests() -> AsyncIterator[None]:
+    """Drop the process-wide async engine after every integration test.
+
+    ``asyncio_default_fixture_loop_scope`` is ``function``, so a pool left
+    holding connections bound to a finished event loop would fail the next
+    test in a way that looks nothing like its real cause.
+    """
+    yield
+    from app.database.session import dispose_engine
+
+    await dispose_engine()

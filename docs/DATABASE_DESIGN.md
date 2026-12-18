@@ -20,6 +20,11 @@ document and its embeddings commit in the same transaction.
 
 One migration per phase, built incrementally. Migration `0001` installs the
 `vector` extension and creates no tables — Phase 1 has no domain model yet.
+Migration `0002` creates the eight identity, tenancy and project tables
+(nine rows in `pg_tables`, counting Alembic's own `alembic_version`).
+
+The metadata carries an explicit `NAMING_CONVENTION`. Without it, autogenerate
+produces unnamed constraints and the drift check becomes noise on every run.
 
 CI runs a **drift check**: it autogenerates a revision and fails if the result
 is non-empty, which catches a model edit that was never migrated.
@@ -29,9 +34,28 @@ boot and are intentionally outside Alembic's control.
 
 ## Schema by phase
 
-### Phase 2 — identity, tenancy, projects
-`organizations` · `users` · `roles` · `permissions` · `user_roles` ·
-`organization_members` · `projects` · `project_members` · `project_settings`
+### Phase 2 — identity, tenancy, projects · **shipped** (migration `0002`)
+
+`organizations` · `users` · `organization_members` · `refresh_tokens` ·
+`projects` · `project_members` · `project_settings` · `audit_logs`
+
+Two changes from the Phase 0 sketch, both deliberate:
+
+- **No `roles` / `permissions` / `user_roles` tables.** The capability matrix
+  is a dict in `app/models/enums.py`. These are code capabilities, and a role
+  gaining a permission should be a reviewable diff rather than an `UPDATE`
+  statement. A membership row carries a role string; the role's meaning lives
+  in version control.
+- **`refresh_tokens` and `audit_logs` added.** `refresh_tokens` holds
+  `token_hash` (unique), `family_id`, `used_at` and `revoked_at` — the
+  rotation and family-revocation scheme of ADR-0007. `audit_logs` has a
+  nullable `actor_user_id` with `ON DELETE SET NULL`, so removing a user
+  cannot erase the record of what they did.
+
+`projects` has a unique constraint on `(organization_id, slug)` — scoped, not
+global, so two tenants may both own a project called `payments-platform`. It
+soft-deletes via `deleted_at`, which the tenant-scoped repository filters out
+by default.
 
 ### Phase 3 — documents
 `documents` · `document_versions` · `document_processing_jobs`

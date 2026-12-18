@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app import __version__
 from app.api.v1.health import router as health_router
 from app.api.v1.router import api_router
-from app.core.config import AppEnv, get_settings
+from app.core.config import AppEnv, ConfigurationError, get_settings, validate_runtime_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.database.cache import close_redis, get_redis
@@ -37,6 +37,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         environment=settings.app_env.value,
         llm_providers=settings.configured_llm_providers(),
     )
+
+    # Configuration problems are fatal in production and advisory in
+    # development, so a new contributor is not blocked by a missing secret on
+    # their first `make dev` while a real deployment cannot start unsafely.
+    problems = validate_runtime_settings(settings)
+    if problems:
+        if settings.is_production:
+            for problem in problems:
+                logger.error("invalid_configuration", problem=problem)
+            raise ConfigurationError(
+                f"Refusing to start with {len(problems)} configuration problem(s)."
+            )
+        for problem in problems:
+            logger.warning("configuration_warning", problem=problem)
 
     # Touch both pools so a misconfiguration surfaces at boot, not on first
     # request. Failures are logged, not raised: the process should still come

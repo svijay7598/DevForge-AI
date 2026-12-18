@@ -32,6 +32,7 @@ dependencies = [
     "cryptography>=51.0",
     "pyyaml>=6.0",
     "tenacity>=9.2",
+    "pwdlib[argon2]>=0.4.2",
 
     # ---- Cache / workers ----
     "redis>=8.2,<9",
@@ -49,6 +50,7 @@ dev = [
     "import-linter>=2.18",
     "types-pyyaml>=6.0",
     "asgi-lifespan>=2.1",
+    "freezegun>=1.5",
 ]
 
 [tool.hatch.build.targets.wheel]
