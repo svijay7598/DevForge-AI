@@ -1,4 +1,4 @@
-# DevForge AI — developer entry points.
+	@node scripts/check-node.mjs# DevForge AI — developer entry points.
 # Windows users without `make` can use the identical make.ps1 / make.cmd.
 
 PY := backend/.venv/Scripts/python.exe
@@ -19,7 +19,7 @@ setup:  ## Install backend and frontend dependencies
 
 .PHONY: check-tools
 check-tools:  ## Verify Node, uv and Docker meet the project requirements
-	@node -e "const [M,m]=process.versions.node.split('.').map(Number); const ok=(M===22&&m>=22)||(M===24&&m>=15)||M>=26; if(!ok){console.error('Node '+process.versions.node+' is too old; Angular 22 needs ^22.22.3 || ^24.15.0 || >=26');process.exit(1)} console.log('node ok: '+process.versions.node)"
+	@node scripts/check-node.mjs
 	@uv --version
 	@docker info --format 'docker ok: {{.ServerVersion}}'
 

@@ -53,13 +53,7 @@ function Show-Help {
 }
 
 function Test-Tooling {
-    $nodeCheck = @'
-const [M,m]=process.versions.node.split(".").map(Number);
-const ok=(M===22&&m>=22)||(M===24&&m>=15)||M>=26;
-if(!ok){console.error("Node "+process.versions.node+" is too old; Angular 22 needs ^22.22.3 || ^24.15.0 || >=26");process.exit(1)}
-console.log("node ok: "+process.versions.node);
-'@
-    node -e $nodeCheck
+    node (Join-Path $Root 'scripts\check-node.mjs')
     if ($LASTEXITCODE -ne 0) { throw 'Node version check failed' }
     uv --version
     docker info --format 'docker ok: {{.ServerVersion}}'
