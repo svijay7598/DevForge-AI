@@ -1,0 +1,75 @@
+name: security-scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: secret scanning
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # .env.example documents variable names only. A long value next to a
+      # key name means a real credential was pasted into the template.
+      - name: .env.example contains no real values
+        run: |
+          if grep -nE '^[A-Z_]*(KEY|SECRET|PASSWORD|TOKEN)=.{12,}' .env.example; then
+            echo "::error::.env.example appears to contain a real secret."
+            exit 1
+          fi
+          echo ".env.example is clean"
+
+  python:
+    name: python security
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Install dependencies
+        run: uv sync --frozen --extra dev
+
+      # Blocking: medium+ severity, medium+ confidence findings in our code.
+      - name: Bandit
+        run: uv run --with bandit bandit -r app -ll -ii
+
+      # Advisory: a transitive CVE should not block an unrelated PR, but it
+      # must be visible in the log.
+      - name: pip-audit
+        run: uv run --with pip-audit pip-audit --desc || true
+
+  npm:
+    name: npm security
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.15.0'
+      - name: npm audit
+        run: npm audit --audit-level=high || true

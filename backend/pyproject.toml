@@ -1,0 +1,164 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "devforge-api"
+version = "0.1.0"
+description = "DevForge AI — from business requirements to intelligent software"
+requires-python = ">=3.13"
+
+dependencies = [
+    # ---- Web ----
+    "fastapi>=0.168,<0.169",
+    "uvicorn[standard]>=0.40",
+    "sse-starlette>=4.0",
+    "python-multipart>=0.0.36",
+
+    # ---- Data ----
+    "sqlalchemy[asyncio]>=2.1,<2.2",
+    "asyncpg>=0.32",
+    "psycopg[binary,pool]>=3.3",
+    "alembic>=1.20",
+    "pgvector>=0.5",
+
+    # ---- Platform ----
+    "pydantic[email]>=2.14,<3",
+    "pydantic-settings>=2.16",
+    "structlog>=26.1",
+    "python-dotenv>=1.0",
+    "httpx>=0.28",
+    "pyjwt[crypto]>=2.15",
+    "cryptography>=51.0",
+    "pyyaml>=6.0",
+    "tenacity>=9.2",
+
+    # ---- Cache / workers ----
+    "redis>=8.2,<9",
+    "taskiq>=0.13",
+    "taskiq-redis>=1.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.4",
+    "pytest-asyncio>=1.5",
+    "pytest-cov>=7.0",
+    "ruff>=0.17",
+    "mypy>=2.5",
+    "import-linter>=2.18",
+    "types-pyyaml>=6.0",
+    "asgi-lifespan>=2.1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+# =============================================================================
+# Ruff
+# =============================================================================
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["app", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "ASYNC", "S", "C4", "RET", "SIM", "TID", "PTH"]
+ignore = [
+    "S101",  # assert — pytest needs it
+    "B008",  # function call in default arg — FastAPI Depends() idiom
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "PTH"]
+"migrations/*" = ["N", "E501"]
+"scripts/*" = ["S", "PTH"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "tests"]
+
+# =============================================================================
+# mypy  (ClaimFlow never ran this in CI — DevForge does, from day one)
+# =============================================================================
+[tool.mypy]
+python_version = "3.13"
+plugins = ["pydantic.mypy"]
+ignore_missing_imports = true
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+no_implicit_optional = true
+check_untyped_defs = true
+files = ["app"]
+
+# =============================================================================
+# pytest + coverage gate
+# =============================================================================
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q --strict-markers"
+markers = [
+    "integration: requires Postgres and Redis",
+    "e2e: full stack end-to-end",
+]
+
+[tool.coverage.run]
+source = ["app"]
+omit = ["app/main.py", "*/migrations/*"]
+
+[tool.coverage.report]
+fail_under = 70
+show_missing = true
+exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:", "raise NotImplementedError"]
+
+# =============================================================================
+# import-linter — the architecture is enforced, not just documented.
+# Run with:  lint-imports --config pyproject.toml
+# =============================================================================
+[tool.importlinter]
+root_package = "app"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "C1: Layered architecture"
+type = "layers"
+layers = [
+    "app.api",
+    "app.orchestrator",
+    "app.services",
+    "app.repositories",
+    "app.database",
+]
+exhaustive = false
+
+[[tool.importlinter.contracts]]
+name = "C2: Agents never touch persistence directly"
+type = "forbidden"
+source_modules = ["app.agents"]
+forbidden_modules = ["app.repositories", "app.database"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "C3: Services stay free of AI concerns"
+type = "forbidden"
+source_modules = ["app.services"]
+forbidden_modules = [
+    "app.agents",
+    "app.llm",
+    "app.tools",
+    "app.orchestrator",
+    "langchain_core",
+    "langgraph",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "C4: LLM layer is independent of its callers"
+type = "forbidden"
+source_modules = ["app.llm"]
+forbidden_modules = ["app.agents", "app.orchestrator", "app.api"]
+allow_indirect_imports = true

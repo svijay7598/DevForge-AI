@@ -1,0 +1,150 @@
+@use 'tailwindcss';
+
+/* ---------------------------------------------------------------------------
+   Design tokens.
+   Both themes are declared with CSS custom properties so a theme switch is a
+   single attribute change on <html> with no re-render and no JS in the paint
+   path. Tailwind utilities consume these via arbitrary values.
+   --------------------------------------------------------------------------- */
+:root,
+[data-theme='light'] {
+  --surface-0: #ffffff;
+  --surface-1: #f6f7f9;
+  --surface-2: #eceef2;
+  --surface-3: #dfe3ea;
+  --border: #d4d9e1;
+  --text-1: #11161f;
+  --text-2: #4a5464;
+  --text-3: #7b8696;
+  --accent: #4f46e5;
+  --accent-contrast: #ffffff;
+  --ok: #157f3d;
+  --warn: #9a6400;
+  --danger: #b3261e;
+  --radius: 10px;
+  --shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 4px 12px rgb(16 24 40 / 6%);
+}
+
+[data-theme='dark'] {
+  --surface-0: #0d1117;
+  --surface-1: #141a22;
+  --surface-2: #1b232e;
+  --surface-3: #27303d;
+  --border: #2d3745;
+  --text-1: #e8edf5;
+  --text-2: #9aa7b8;
+  --text-3: #6b7888;
+  --accent: #7c7cf8;
+  --accent-contrast: #0d1117;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 8px 24px rgb(0 0 0 / 30%);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--surface-0);
+  color: var(--text-1);
+  font-family:
+    'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica,
+    Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4 {
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+/* Visible focus for keyboard users — never remove this outline. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.df-card {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem 1.15rem;
+  box-shadow: var(--shadow);
+}
+
+.df-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.5rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--text-1);
+  font: inherit;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.df-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.df-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.df-btn--primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.df-muted {
+  color: var(--text-2);
+}
+
+.df-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--surface-2) 25%,
+    var(--surface-3) 50%,
+    var(--surface-2) 75%
+  );
+  background-size: 200% 100%;
+  animation: df-shimmer 1.4s infinite;
+  border-radius: 6px;
+}
+
+@keyframes df-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

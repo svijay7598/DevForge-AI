@@ -36,3 +36,6 @@ Thumbs.db
 /data/
 /storage/
 *.sqlite3
+
+# Claude Code local overrides (may contain machine-specific paths)
+.claude/settings.local.json

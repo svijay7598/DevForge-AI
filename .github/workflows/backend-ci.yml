@@ -1,0 +1,113 @@
+name: backend-ci
+
+on:
+  push:
+    branches: [main]
+    paths: ['backend/**', '.github/workflows/backend-ci.yml']
+  pull_request:
+    paths: ['backend/**', '.github/workflows/backend-ci.yml']
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: backend
+
+jobs:
+  quality:
+    name: lint, types, architecture, unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      # --frozen fails if uv.lock is out of date with pyproject.toml, which
+      # catches a dependency edit that was never locked.
+      - name: Install dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Ruff lint
+        run: uv run ruff check app tests migrations
+
+      - name: Ruff format check
+        run: uv run ruff format --check app tests migrations
+
+      # The architecture is enforced, not just documented. A service that
+      # starts importing langgraph fails the build here.
+      - name: Architecture contracts
+        run: uv run lint-imports pyproject.toml
+
+      - name: Type check
+        run: uv run mypy
+
+      - name: Unit tests
+        run: uv run pytest tests/unit -q --cov --cov-report=term-missing
+
+  database:
+    name: migrations and integration tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: devforge
+          POSTGRES_PASSWORD: devforge
+          POSTGRES_DB: devforge
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U devforge"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:8-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+asyncpg://devforge:devforge@localhost:5432/devforge
+      REDIS_URL: redis://localhost:6379/0
+      JWT_SECRET: ci-only-secret
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Install dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Apply migrations
+        run: uv run alembic upgrade head
+
+      - name: Migrations are idempotent
+        run: uv run alembic upgrade head
+
+      # If the ORM models and the migrations have drifted, autogenerate
+      # produces a non-empty revision and this fails. Catching that here is
+      # far cheaper than discovering it during a deploy.
+      - name: Migration drift check
+        run: |
+          uv run alembic revision --autogenerate -m "drift-check" >/dev/null
+          if ! git diff --quiet --exit-code migrations/versions/; then
+            echo "::error::Models and migrations have drifted. Generate a migration and commit it."
+            git --no-pager diff migrations/versions/
+            exit 1
+          fi
+          git clean -fd migrations/versions/
+
+      - name: Integration tests
+        run: uv run pytest tests/integration -q

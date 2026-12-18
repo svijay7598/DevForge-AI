@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cd \"d:/GenAI & LLM\" && ls -la && echo \"---- recurse depth 3 ----\" && find . -maxdepth 3 2>/dev/null | head -100)",
+      "Read(//d/GenAI & LLM/**)"
+    ]
+  }
+}
