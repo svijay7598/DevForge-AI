@@ -21,10 +21,14 @@ from app.core.security import TokenError, decode_access_token
 from app.database.session import get_db
 from app.models.enums import OrganizationRole
 from app.models.identity import User
+from app.rag.answering.generator import LangChainAnswerGenerator
+from app.rag.embeddings.base import Embedder
+from app.rag.embeddings.factory import get_embedder
 from app.repositories.identity_repository import (
     OrganizationMemberRepository,
     UserRepository,
 )
+from app.schemas.generation import AnswerGenerator
 from app.services.authorization import AuthContext
 from app.storage.base import DocumentStorage
 from app.storage.factory import get_document_storage
@@ -159,3 +163,19 @@ async def get_sse_auth_context(
 
 
 SseAuthContextDep = Annotated[AuthContext, Depends(get_sse_auth_context)]
+
+
+def get_answer_generator() -> AnswerGenerator:
+    """The thing that actually calls a model.
+
+    Injected from here rather than constructed inside
+    :class:`~app.services.rag_service.RagService`, because the service layer
+    is forbidden from importing ``app.llm`` at all (import contract C3).
+    That is not a formality: it is what lets every authorisation, isolation
+    and citation test in the suite run with no credentials and no network.
+    """
+    return LangChainAnswerGenerator()
+
+
+EmbedderDep = Annotated[Embedder, Depends(get_embedder)]
+AnswerGeneratorDep = Annotated[AnswerGenerator, Depends(get_answer_generator)]

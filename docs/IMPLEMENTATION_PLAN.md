@@ -10,8 +10,8 @@ runs, is tested, and is honestly described.
 | 0 | Architecture and documentation | **Done** |
 | 1 | Foundation | **Done** |
 | 2 | Authentication and project management | **Done** |
-| 3 | Document management | Not started |
-| 4 | Traditional RAG — *first end-to-end milestone* | Not started |
+| 3 | Document management | **Done** |
+| 4 | Traditional RAG — *first end-to-end milestone* | **Done** |
 | 5 | Agentic RAG | Not started |
 | 6 | Requirement intelligence | Not started |
 | 7 | Multi-agent orchestration | Not started |
@@ -157,21 +157,124 @@ mypy, eslint clean · 6/6 import contracts kept · zero migration drift ·
 extraction asserted against real PDF and DOCX fixtures including a blank
 middle page, an encrypted file and a scan with no text layer.
 
-## Phase 4 — traditional RAG · first milestone
+## Phase 4 — delivered · first milestone
 
-Chunking with configurable size and overlap, local `all-mpnet-base-v2`
-embeddings (768-d), pgvector with an HNSW index, metadata-filtered similarity
-search, RAG API, Angular chat with citations showing document and page.
+Chunking with page spans, a pluggable embedding layer, pgvector with an HNSW
+index, metadata-filtered similarity search, a RAG API, and an Angular chat
+whose citations name the document and the page — with the fidelity of that
+page number stated, as Phase 3 promised.
 
 Also ships the **minimal `llm/` facade** — `get_chat_model(role)`, the mock
-provider, and `llm_usage` writes — so Phases 4–9 are not written against an
+provider, and `llm_usage` writes — so Phases 5–9 are not written against an
 interface that Phase 10 replaces.
 
-**Watch:** the project filter must be a `WHERE` clause applied *before*
-similarity, not a post-filter on top-k.
+**The stated risk, and how it was discharged.** The risk was that the project
+filter might be applied *after* similarity rather than before it. A
+post-filter on the global top-k is wrong twice over: it reads another
+tenant's text into the process, and it silently returns fewer than *k*
+results — sometimes zero — whenever a neighbouring project happens to hold
+more similar text. Neither failure is visible from outside, which is what
+makes it worth pinning down in code rather than in a convention.
 
-**Milestone:** upload an SRS PDF → ask a question → receive an answer with
-correct citations including the source page.
+`PgVectorStore.search` puts `organization_id`, `project_id` and
+`embedding_model` in the `WHERE` clause of the same statement as the
+`ORDER BY ... <=>`, and two integration tests assert the consequence
+directly: a rival organisation and a sibling project both retrieve **zero**
+chunks from a corpus that would otherwise be their nearest neighbour.
+Contract **C7** keeps the vector store below the service layer so the rule
+lives in one small module instead of in every caller's habits.
+
+Postgres still has to be told to honour that filter efficiently — an HNSW
+scan walks in distance order and applies the filter to what it yields, so a
+selective filter can exhaust the candidate list before *k* rows survive.
+`hnsw.iterative_scan` (pgvector ≥ 0.8) resumes the scan instead of giving
+up. Correctness never depended on it; recall does.
+
+### What shipped
+
+- **Chunking** (`app/rag/chunking/`). Character windows with overlap that
+  break at natural boundaries, never start mid-word, and carry the page
+  range they span. A document shorter than the minimum is still indexed —
+  applying the minimum to the whole document would make short files
+  permanently unsearchable. See [ADR-0011](adr/0011-character-chunking-with-page-spans.md).
+- **Embeddings** (`app/rag/embeddings/`). An `Embedder` protocol with two
+  backends: the specified `all-mpnet-base-v2` and a deterministic lexical
+  stand-in for offline and CI use. The stand-in reports
+  `carries_semantics = false` all the way to the chat screen, production
+  refuses to start on it, and each backend owns its own distance threshold.
+  See [ADR-0010](adr/0010-offline-embedding-backend.md).
+- **Migration `0004`** — `document_chunks` (with the hand-written HNSW index,
+  `m = 16`, `ef_construction = 64`, `vector_cosine_ops`), `rag_conversations`,
+  `rag_messages`, `rag_citations`, `llm_usage`, plus indexing state on
+  `documents`.
+- **Vector store** (`app/vectorstore/`). Tenant-pre-filtered similarity
+  search, per-transaction `SET LOCAL` scan tuning, and a refusal to search a
+  corpus embedded by a different model — cosine distance between two vector
+  spaces is a real number with no meaning.
+- **LLM facade** (`app/llm/`). Role-based selection with **no model ID in
+  Python** (ADR-0004), a deterministic mock provider that is the default, a
+  usage collector that records failures as well as successes, and a project
+  opt-in before any live provider is reached.
+- **Ingestion** (`app/services/ingestion_service.py`) running in the same
+  transaction as extraction, replacing a document's chunks rather than
+  appending to them.
+- **RAG service and API** — ask, conversations, index status. Authorisation
+  and persistence in the service; the model call behind an injected
+  interface, because contract **C3** forbids the service layer from
+  importing `app.llm` at all. That is what lets every isolation, RBAC and
+  citation test run with no credentials and no network.
+- **Frontend** — a project-scoped chat with conversation history, citations
+  rendering document, page and fidelity, and honest labels for
+  "not enough evidence", "uncited answer" and "offline embedding backend".
+
+### Decisions recorded
+
+- [ADR-0010](adr/0010-offline-embedding-backend.md) — two embedding backends,
+  with the offline one as the default; why torch is not in `pyproject.toml`.
+- [ADR-0011](adr/0011-character-chunking-with-page-spans.md) — character
+  windows that remember which pages they crossed.
+
+### What this phase does **not** include
+
+- **No hybrid search, no reranking, no query rewriting.** Phase 5.
+- **No streaming answers.** A question returns one response. Streaming is
+  worth adding when answers get long enough to wait for, which is Phase 5's
+  multi-step retrieval rather than this one's single call.
+- **No cost figures.** `llm_usage.cost_usd` is written as NULL, not zero: a
+  zero would read as "this call was free" rather than "we have not priced it
+  yet". Pricing resolves from the model registry in Phase 10.
+- **The real embedding model is code-complete but unexercised here.**
+  `huggingface.co` and `download.pytorch.org` are both blocked from this
+  machine (ADR-0010). The offline backend is what every number below was
+  measured with.
+
+### Verified
+
+399 backend tests, 94.3% coverage (gate 70%) · 115 frontend tests ·
+ruff, ruff-format, mypy, eslint clean · **8/8 import contracts kept** (C7 and
+C8 added this phase) · zero migration drift, with the `0004` down/up round
+trip exercised · bandit 0 medium/high · gitleaks clean across all trackable
+source.
+
+The milestone was asserted twice: in an integration test, and by hand against
+the running Docker stack — register, create a project, upload the payments SRS
+PDF, wait for the worker, ask *"How long is the refund window?"*. The answer
+came back **"REQ-010 The refund window shall be thirty calendar days from the
+date of delivery…"**, cited to `srs_payments.pdf`, **pp. 1-2**, fidelity
+`exact`, with the cosine distance shown. The page *range* rather than a
+single page is the honest answer: that chunk genuinely crosses the boundary,
+and saying "page 2" would send a reader hunting for a sentence that starts on
+page 1.
+
+A second organisation asking the same question in its own project retrieved
+**zero** chunks, and asking it against the first organisation's project id
+returned **404** — the stated risk, discharged against a live stack rather
+than only in a test.
+
+A headless-browser walkthrough of the rebuilt stack covered the same path
+through the UI — register, create a project, upload, wait for processing, ask,
+read the citation, ask something the documents do not answer — in eighteen
+assertions with **zero console errors**.
 
 ## Phase 5 — agentic RAG
 

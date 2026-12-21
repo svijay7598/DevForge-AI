@@ -8,14 +8,24 @@ produce structured requirements, architecture, schemas, API specifications,
 code, reviews and validation reports. A human approves at every meaningful
 checkpoint.
 
-> **Status: Phase 3 (Document management) complete.** You can create an
-> account, manage projects inside your own organisation with tenant isolation
-> enforced in the repository layer, and upload BRD/SRS/FRD documents as PDF,
-> Word, Markdown or plain text. Uploads are validated by content as well as by
-> name, extracted in a background worker, and their status streams back live.
+> **Status: Phase 4 (Traditional RAG) complete — the first end-to-end
+> milestone.** You can create an account, manage projects inside your own
+> organisation with tenant isolation enforced in the repository layer, upload
+> BRD/SRS/FRD documents as PDF, Word, Markdown or plain text, and then **ask
+> questions about them and get answers cited back to the document and page**.
+> Uploads are validated by content as well as by name, extracted in a
+> background worker, chunked and embedded, and their status streams back live.
 > Page numbers carry a stated fidelity — `exact`, `approximate` or `none` —
-> so the citations Phase 4 builds on them can be trusted or hedged honestly.
-> No AI agents exist yet — see
+> and citations render that fidelity rather than hiding it.
+>
+> **Out of the box it runs with no API keys at all.** The default embedder is
+> local and the default chat provider is a deterministic mock, so the whole
+> stack boots, answers and records usage with zero credentials — which is also
+> how CI runs it. Gemini is opt-in per project. See
+> [ADR-0010](docs/adr/0010-offline-embedding-backend.md) for why the offline
+> embedding backend exists and what it cannot do.
+>
+> No multi-agent orchestration yet — see
 > [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for what each
 > phase delivers and in what order.
 

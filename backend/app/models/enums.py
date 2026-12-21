@@ -65,6 +65,17 @@ class Permission(StrEnum):
     DOCUMENT_READ = "document:read"
     DOCUMENT_DELETE = "document:delete"
 
+    # Retrieval chat (Phase 4)
+    #: Reading a conversation and its citations. Granted wherever document
+    #: reading is: if you may read the document, you may read what was said
+    #: about it.
+    RAG_READ = "rag:read"
+    #: Asking a question. Separated from RAG_READ because it is the one
+    #: action in the product that spends money on someone else's behalf —
+    #: every question is a model call against the organisation's quota.
+    #: Viewers therefore read conversations but do not start them.
+    RAG_QUERY = "rag:query"
+
     # LLM administration (Phase 10)
     LLM_CONFIGURE = "llm:configure"
 
@@ -89,6 +100,8 @@ ORG_ROLE_PERMISSIONS: dict[OrganizationRole, frozenset[Permission]] = {
             Permission.DOCUMENT_UPLOAD,
             Permission.DOCUMENT_READ,
             Permission.DOCUMENT_DELETE,
+            Permission.RAG_READ,
+            Permission.RAG_QUERY,
             Permission.LLM_CONFIGURE,
         }
     ),
@@ -100,6 +113,8 @@ ORG_ROLE_PERMISSIONS: dict[OrganizationRole, frozenset[Permission]] = {
             Permission.PROJECT_UPDATE,
             Permission.DOCUMENT_UPLOAD,
             Permission.DOCUMENT_READ,
+            Permission.RAG_READ,
+            Permission.RAG_QUERY,
         }
     ),
     OrganizationRole.VIEWER: frozenset(
@@ -107,6 +122,7 @@ ORG_ROLE_PERMISSIONS: dict[OrganizationRole, frozenset[Permission]] = {
             Permission.ORG_READ,
             Permission.PROJECT_READ,
             Permission.DOCUMENT_READ,
+            Permission.RAG_READ,
         }
     ),
 }
@@ -122,6 +138,8 @@ PROJECT_ROLE_PERMISSIONS: dict[ProjectRole, frozenset[Permission]] = {
             Permission.DOCUMENT_UPLOAD,
             Permission.DOCUMENT_READ,
             Permission.DOCUMENT_DELETE,
+            Permission.RAG_READ,
+            Permission.RAG_QUERY,
         }
     ),
     ProjectRole.CONTRIBUTOR: frozenset(
@@ -130,12 +148,15 @@ PROJECT_ROLE_PERMISSIONS: dict[ProjectRole, frozenset[Permission]] = {
             Permission.PROJECT_UPDATE,
             Permission.DOCUMENT_UPLOAD,
             Permission.DOCUMENT_READ,
+            Permission.RAG_READ,
+            Permission.RAG_QUERY,
         }
     ),
     ProjectRole.VIEWER: frozenset(
         {
             Permission.PROJECT_READ,
             Permission.DOCUMENT_READ,
+            Permission.RAG_READ,
         }
     ),
 }
@@ -202,3 +223,57 @@ class ProcessingJobStatus(StrEnum):
     RUNNING = "running"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+
+
+class TaskRole(StrEnum):
+    """What an LLM call is *for*, which is how a model gets chosen.
+
+    Routing is by role, never by model name, so no agent ever hardcodes a
+    provider and the mapping stays data rather than code. ``FAST`` versus
+    ``REASONING`` is too coarse once there are twelve agents with different
+    cost and quality profiles.
+    """
+
+    EXTRACTION = "extraction"
+    CLASSIFICATION = "classification"
+    LONG_CONTEXT = "long_context"
+    REASONING = "reasoning"
+    CODE_GENERATION = "code_generation"
+    CRITIQUE = "critique"
+    #: Answering a retrieval-augmented question. Needs to follow instructions
+    #: about grounding more than it needs raw reasoning power.
+    RAG_ANSWER = "rag_answer"
+
+
+class LlmCallStatus(StrEnum):
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+class ChunkStatus(StrEnum):
+    """Where a document is in the embedding pipeline."""
+
+    PENDING = "pending"
+    CHUNKING = "chunking"
+    EMBEDDING = "embedding"
+    INDEXED = "indexed"
+    FAILED = "failed"
+
+
+class RagAnswerStatus(StrEnum):
+    """How an answer turned out.
+
+    ``INSUFFICIENT_EVIDENCE`` is a first-class outcome rather than an error.
+    The alternative — answering anyway from the model's own knowledge — is
+    how a requirements tool starts inventing requirements, which Phase 6
+    explicitly must not do. Better to say nothing was found.
+    """
+
+    ANSWERED = "answered"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+    FAILED = "failed"
+
+
+class MessageRole(StrEnum):
+    USER = "user"
+    ASSISTANT = "assistant"

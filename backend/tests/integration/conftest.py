@@ -25,6 +25,11 @@ TEST_DB_URL = BASE_ENV["DATABASE_URL"]
 # statement readable and makes an accidental omission obvious in review.
 TENANT_TABLES = (
     "audit_logs",
+    "llm_usage",
+    "rag_citations",
+    "rag_messages",
+    "rag_conversations",
+    "document_chunks",
     "document_pages",
     "document_processing_jobs",
     "documents",

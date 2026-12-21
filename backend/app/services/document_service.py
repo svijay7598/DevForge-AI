@@ -24,6 +24,7 @@ from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.core.logging import get_logger
 from app.models.document import Document, DocumentPage, DocumentProcessingJob
 from app.models.enums import (
+    ChunkStatus,
     DocumentKind,
     DocumentStatus,
     Permission,
@@ -37,6 +38,7 @@ from app.repositories.document_repository import (
     DocumentRepository,
 )
 from app.repositories.project_repository import ProjectMemberRepository, ProjectRepository
+from app.repositories.rag_repository import DocumentChunkRepository
 from app.services.authorization import AuthContext
 from app.services.upload_validation import UploadRejected, validate_upload
 from app.storage.base import DocumentStorage, StorageError
@@ -73,6 +75,7 @@ class DocumentService:
         self.jobs = DocumentProcessingJobRepository(session, context.organization_id)
         self.projects = ProjectRepository(session, context.organization_id)
         self.project_members = ProjectMemberRepository(session)
+        self.chunks = DocumentChunkRepository(session, context.organization_id)
         self.audit = AuditRepository(session)
 
     # ------------------------------------------------------------------ upload
@@ -297,6 +300,17 @@ class DocumentService:
         await self._require_project(document.project_id, Permission.DOCUMENT_DELETE)
 
         document.deleted_at = datetime.now(UTC)
+        # Chunks are hard-deleted even though the document row is only
+        # soft-deleted. A soft-deleted document's vectors would still be the
+        # nearest neighbours to a query, and retrieval that has to remember
+        # to exclude them is retrieval that will one day forget. Removing
+        # them makes the deletion true at the index level, not just at the
+        # query level.
+        removed = await self.chunks.delete_for_document(document_id)
+        document.chunk_count = 0
+        document.indexing_status = ChunkStatus.PENDING.value
+        document.embedding_model = None
+        document.indexed_at = None
         await self.session.flush()
         await self.storage.delete(document.storage_key)
 
@@ -307,9 +321,9 @@ class DocumentService:
             organization_id=self.context.organization_id,
             actor_user_id=self.context.user_id,
             correlation_id=correlation_id,
-            detail={"filename": document.filename},
+            detail={"filename": document.filename, "chunks_removed": removed},
         )
-        logger.info("document_deleted", document_id=str(document_id))
+        logger.info("document_deleted", document_id=str(document_id), chunks_removed=removed)
 
     async def queue_processing(self, document: Document) -> DocumentProcessingJob:
         """Record that extraction is about to be attempted."""

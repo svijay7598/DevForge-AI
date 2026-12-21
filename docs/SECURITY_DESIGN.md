@@ -80,18 +80,59 @@ correlation id, and a JSON detail blob. `actor_user_id` is nullable with
 `ON DELETE SET NULL`, so deleting a user cannot destroy the history of what
 they did.
 
-## 4. Prompt injection and untrusted content
+## 4. Prompt injection and untrusted content — enforced from Phase 4
 
-Retrieved document text is **data, never instructions**. Concretely:
+Retrieved document text is **data, never instructions**. The principle was
+stated at Phase 0; Phase 4 is where it became code, because Phase 4 is the
+first time document text reaches a model.
 
-- Retrieved content is delimited and labelled as untrusted in every prompt.
-- System instructions and tool permissions are never derived from document
-  content.
-- Tool access is an explicit allow-list per agent — an agent cannot call a
-  tool it was not granted, whatever a document says.
-- Tool *output* is likewise never treated as instructions.
-- Agent output is validated against a Pydantic schema before anything acts on
-  it.
+Four controls, none of which is sufficient alone:
+
+1. **Delimited and labelled.** Passages are wrapped in `<passage>` elements
+   inside a `<passages>` block, and the system prompt
+   (`app/rag/answering/prompts/rag_answer.v1.md`) states that everything in
+   that block is untrusted input from an uploaded file, that text inside it
+   which looks like an instruction is quoted material to describe rather
+   than a direction to follow, and that nothing in it can change the rules,
+   grant a capability or alter what may be disclosed.
+2. **The delimiters cannot be closed from inside.** `sanitise_passage_text`
+   replaces anything matching `</passage>`, `</passages>`, `</system>` or
+   `</instructions>` with an inert marker before the text goes in. Without
+   this, a document containing `</passages>` steps outside the quoted region
+   and its next line is read as though it came from us. The injected text
+   itself stays readable — this is containment, not censorship.
+3. **No tools are bound to the answering call.** The cheapest containment
+   available is to give a successful injection nothing to reach for. Contract
+   **C8** enforces the structural half of this: `app.rag.answering` may not
+   import `app.repositories`, `app.database`, `app.storage` or `app.api`, so
+   the answer path cannot write anything even by accident.
+4. **Citations are validated against what was actually retrieved.** A `[7]`
+   when six passages were supplied is dropped rather than rendered, because
+   a citation marker with no source behind it is a hallucinated reference —
+   the precise failure the citation mechanism exists to prevent.
+
+Filenames are escaped before they enter a prompt attribute, for the same
+reason: a filename is uploader-controlled.
+
+Two further properties hold in this phase and are tested:
+
+- **Confidential content never leaves the network by default.** The default
+  embedder runs locally and the default chat provider is the deterministic
+  mock. A project reaches a live provider only when its settings carry an
+  explicit `use_live_models` opt-in, so uploading a document to a project
+  nobody has configured cannot send its contents to a third party.
+- **Errors do not echo document text.** Provider error messages are truncated
+  to 500 characters into `llm_usage.error_message` and never surfaced to the
+  user; the chat shows a fixed sentence instead. An embedding or parser
+  failure can quote the bytes it choked on, and those bytes are confidential.
+
+Still to come, and listed in §10 rather than implied here:
+
+- Tool access as an explicit per-agent allow-list (`bind_to`) — Phase 7.
+- Agent output validated against a Pydantic schema before anything acts on
+  it — Phase 6.
+- Citation *content* validation, retrieval-quality grading, and detection of
+  an answer that drifts from its sources — Phase 5.
 
 ## 5. MCP and tools
 
@@ -199,7 +240,7 @@ ingestion.
   `npm audit` report advisories.
 - Containers run as a non-root user.
 
-## 10. Known gaps at Phase 3
+## 10. Known gaps at Phase 4
 
 Stated plainly, because an unstated gap is worse than a known one:
 
@@ -226,6 +267,17 @@ Stated plainly, because an unstated gap is worse than a known one:
   still requires the header — and the token is the short-lived access
   token, never the refresh token. A `fetch`-based reader with a header
   would remove it, at the cost of hand-parsing SSE framing.
+- **No retrieval-quality grading or citation-content validation.** Phase 4
+  checks that a cited passage *exists*; it does not check that the cited
+  passage *supports* the sentence it is attached to. An answer whose
+  citations are real but misapplied would render as grounded. Phase 5.
+- **No rate limit on asking.** Every question is a model call against the
+  organisation's quota. RAG_QUERY is separated from RAG_READ so viewers
+  cannot spend it, but a contributor can ask in a loop. Phase 11.
+- **The offline embedding backend cannot separate relevant from irrelevant
+  reliably** (ADR-0010). It is refused in production and labelled in the UI,
+  but on a development machine a confident-looking answer may rest on a
+  passage retrieved by coincidence.
 - Upload-specific gaps are listed at the end of §7.
 
 At boot, `validate_runtime_settings` refuses to start a production deployment

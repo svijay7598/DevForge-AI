@@ -177,14 +177,14 @@ export class ShellComponent {
   protected readonly collapsed = signal(false);
 
   /** Raise as each phase lands; nav items at or below this are enabled. */
-  protected readonly currentPhase = 3;
+  protected readonly currentPhase = 4;
 
   protected readonly navItems: readonly NavItem[] = [
     { path: '/dashboard', label: 'Dashboard', phase: 1 },
     { path: '/projects', label: 'Projects', phase: 2 },
     { path: '/documents', label: 'Documents', phase: 3 },
-    { path: '/knowledge-base', label: 'Knowledge Base', phase: 4 },
-    { path: '/rag-chat', label: 'RAG Chat', phase: 5 },
+    { path: '/chat', label: 'Ask Documents', phase: 4 },
+    { path: '/agentic-rag', label: 'Agentic Retrieval', phase: 5 },
     { path: '/requirements', label: 'Requirements', phase: 6 },
     { path: '/agents', label: 'AI Agents', phase: 7 },
     { path: '/workflows', label: 'Workflows', phase: 7 },

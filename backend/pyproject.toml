@@ -31,7 +31,10 @@ dependencies = [
     "pyjwt[crypto]>=2.15",
     "cryptography>=51.0",
     "pyyaml>=6.0",
-    "tenacity>=9.2",
+    # Upper bound is not ours: google-genai (via langchain-google-genai)
+    # requires tenacity<9.2.0. Pinning below it keeps one resolver
+    # solution rather than an unsatisfiable graph.
+    "tenacity>=8.5,<9.2",
     "pwdlib[argon2]>=0.4.2",
 
     # ---- Cache / workers ----
@@ -49,8 +52,28 @@ dependencies = [
     # all Phase 3 needs. Revisit if a later phase wants layout analysis.
     "pymupdf>=1.26,<2",
     "python-docx>=1.2",
+
+    # ---- LLM ----
+    # Native LangChain provider packages build the BaseChatModel the agents
+    # use; litellm arrives in Phase 10 as a *metadata* library for pricing
+    # and token counting, never as the call path. See docs/adr/0005.
+    # `init_chat_model` lives in `langchain.chat_models` as of LangChain 1.7
+    # — verified, not assumed, because the plan flagged it as an unknown.
+    "langchain>=1.7,<2",
+    "langchain-core>=1.9,<2",
+    "langchain-google-genai>=4.6,<5",
 ]
 
+# Local embeddings are deliberately NOT declared here.
+#
+# `sentence-transformers` requires torch, and PyPI's Linux torch wheel pulls
+# seventeen NVIDIA CUDA packages — several gigabytes of GPU runtime into an
+# image that will never see a GPU. Declaring it as an extra would put all of
+# that in `uv.lock`, because uv resolves every extra when it locks.
+#
+# The CPU-only wheels live on a separate index (download.pytorch.org), so
+# they are pinned in `requirements-embeddings.txt` and installed by an
+# optional Docker build stage instead. See docs/adr/0010.
 [project.optional-dependencies]
 dev = [
     "pytest>=8.4",
@@ -202,6 +225,38 @@ source_modules = ["app.rag.extraction"]
 forbidden_modules = [
     "app.api",
     "app.services",
+    "app.repositories",
+    "app.database",
+    "app.storage",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+# Similarity search knows about vectors and tenancy, not about who is
+# asking. Keeping it below the service layer is what makes "the tenant
+# filter is a WHERE clause" a property of one small module rather than a
+# habit every caller has to keep.
+name = "C7: Vector store is a leaf"
+type = "forbidden"
+source_modules = ["app.vectorstore"]
+forbidden_modules = [
+    "app.api",
+    "app.services",
+    "app.repositories",
+    "app.orchestrator",
+    "app.llm",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+# Generation reads passages and returns text. It must never be able to
+# write anything: an answer path that can reach the database is an answer
+# path where a prompt injection has somewhere to go.
+name = "C8: Answer generation touches no persistence"
+type = "forbidden"
+source_modules = ["app.rag.answering"]
+forbidden_modules = [
+    "app.api",
     "app.repositories",
     "app.database",
     "app.storage",

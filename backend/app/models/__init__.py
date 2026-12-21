@@ -14,14 +14,19 @@ from app.models.document import (
 from app.models.enums import (
     ORG_ROLE_PERMISSIONS,
     PROJECT_ROLE_PERMISSIONS,
+    ChunkStatus,
     DocumentKind,
     DocumentStatus,
+    LlmCallStatus,
+    MessageRole,
     OrganizationRole,
     PaginationFidelity,
     Permission,
     ProcessingJobStatus,
     ProjectRole,
     ProjectStatus,
+    RagAnswerStatus,
+    TaskRole,
 )
 from app.models.identity import (
     Organization,
@@ -30,16 +35,30 @@ from app.models.identity import (
     User,
 )
 from app.models.project import Project, ProjectMember, ProjectSettings
+from app.models.rag import (
+    EMBEDDING_DIMENSIONS,
+    DocumentChunk,
+    LlmUsage,
+    RagCitation,
+    RagConversation,
+    RagMessage,
+)
 
 __all__ = [
+    "EMBEDDING_DIMENSIONS",
     "ORG_ROLE_PERMISSIONS",
     "PROJECT_ROLE_PERMISSIONS",
     "AuditLog",
+    "ChunkStatus",
     "Document",
+    "DocumentChunk",
     "DocumentKind",
     "DocumentPage",
     "DocumentProcessingJob",
     "DocumentStatus",
+    "LlmCallStatus",
+    "LlmUsage",
+    "MessageRole",
     "Organization",
     "OrganizationMember",
     "OrganizationRole",
@@ -51,6 +70,11 @@ __all__ = [
     "ProjectRole",
     "ProjectSettings",
     "ProjectStatus",
+    "RagAnswerStatus",
+    "RagCitation",
+    "RagConversation",
+    "RagMessage",
     "RefreshToken",
+    "TaskRole",
     "User",
 ]

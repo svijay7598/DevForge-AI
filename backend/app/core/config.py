@@ -35,6 +35,25 @@ class AppEnv(StrEnum):
     PRODUCTION = "production"
 
 
+class EmbeddingBackend(StrEnum):
+    """Which implementation turns text into vectors.
+
+    Chosen explicitly, never inferred. A deterministic stand-in that silently
+    replaced the real model would produce retrieval results that look
+    plausible and mean nothing — the worst possible failure for a system
+    whose entire value is citing the right page.
+    """
+
+    #: The mandated local model. Free, no quota, no document content leaves
+    #: the network. Requires `requirements-embeddings.txt` to be installed
+    #: and the weights to be present.
+    SENTENCE_TRANSFORMERS = "sentence-transformers"
+    #: Seeded hashing. Carries no semantics whatsoever — it exists so the
+    #: stack boots, CI runs and the plumbing is testable with no model
+    #: download. Refused in production by `validate_runtime_settings`.
+    DETERMINISTIC = "deterministic"
+
+
 class Settings(BaseSettings):
     """Root settings object. Instantiate via :func:`get_settings`."""
 
@@ -82,9 +101,65 @@ class Settings(BaseSettings):
     llm_request_timeout_seconds: float = 60.0
     llm_max_retries: int = 2
 
+    #: Role -> model identifier, in LangChain's ``provider:model`` form, e.g.
+    #: ``LLM_ROLE_MODELS={"rag_answer": "google_genai:gemini-2.5-flash"}``.
+    #:
+    #: Empty by default, and deliberately so. No model ID is written in
+    #: Python anywhere in this codebase (ADR-0006): provider model names
+    #: change and get retired on their own schedule, and a literal in a
+    #: module is a literal nobody updates. A role with no entry here falls
+    #: back to ``llm_default_model``, and failing that to the mock provider,
+    #: which is what lets the platform boot with no credentials at all.
+    llm_role_models: dict[str, str] = Field(default_factory=dict)
+    llm_default_model: str = ""
+    llm_temperature: float = 0.1
+    llm_max_output_tokens: int = 1536
+
     # ---- Embeddings ----
+    embedding_backend: EmbeddingBackend = EmbeddingBackend.DETERMINISTIC
     embedding_model: str = "sentence-transformers/all-mpnet-base-v2"
+    #: Must equal the dimension of the pgvector column. A startup check makes
+    #: a mismatch fatal rather than letting two incompatible vector spaces
+    #: mix in one index, which would corrupt every distance silently.
     embedding_dim: int = 768
+    #: Where model weights are cached. Set so a container can bake them into
+    #: the image rather than download on first request.
+    embedding_cache_dir: str = ""
+    #: Texts per forward pass during ingestion.
+    embedding_batch_size: int = 16
+
+    # ---- Chunking ----
+    #: Target characters per chunk, not tokens. The real token count needs
+    #: the model's own tokenizer, which is not available when the
+    #: deterministic backend is in use; the chunker asks the embedder for a
+    #: length function and falls back to characters. See docs/adr/0011.
+    chunk_size_chars: int = 1200
+    chunk_overlap_chars: int = 150
+    #: Chunks shorter than this are dropped. A three-word fragment left over
+    #: from a page break retrieves noisily and cites nothing useful.
+    chunk_min_chars: int = 80
+
+    # ---- Retrieval ----
+    retrieval_top_k: int = 6
+    #: Prior turns replayed into the prompt. Small on purpose: a long
+    #: history crowds out the retrieved passages, and the passages are what
+    #: the answer has to be grounded in.
+    rag_history_turns: int = 6
+    #: How many candidates the index may return before filtering/reranking.
+    retrieval_candidate_multiplier: int = 4
+    #: Cosine distance above which a match is not worth citing. Distance, not
+    #: similarity: 0 is identical, 2 is opposite.
+    #: Override for the embedder's own distance cut-off. ``None`` means
+    #: "use whatever the active embedder says", which is almost always
+    #: right: the threshold is a property of the vector space, not of the
+    #: deployment. Set it only when tuning against a measured corpus.
+    retrieval_max_distance: float | None = None
+    #: pgvector 0.8+ iterative scan. Without it an HNSW search that also has
+    #: a WHERE clause can return fewer rows than asked for, because the
+    #: filter is applied as the index is walked. Recall, not correctness —
+    #: the WHERE clause is what keeps tenants apart either way.
+    hnsw_ef_search: int = 100
+    hnsw_iterative_scan: str = "relaxed_order"
 
     # ---- Optional external search ----
     serper_api_key: SecretStr = SecretStr("")
@@ -107,6 +182,21 @@ class Settings(BaseSettings):
         """Accept ``a,b,c`` as well as a real list, but never attempt JSON."""
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
+    @field_validator("retrieval_max_distance", mode="before")
+    @classmethod
+    def _blank_distance_means_default(cls, value: Any) -> Any:
+        """Treat an empty ``RETRIEVAL_MAX_DISTANCE=`` as "not set".
+
+        Environment files carry empty values all the time — a commented-out
+        setting that got uncommented, a deployment template with a blank
+        placeholder. Refusing to boot on one would be a confusing way to
+        die, and the field already has a meaningful absent state: use the
+        embedder's own threshold.
+        """
+        if isinstance(value, str) and not value.strip():
+            return None
         return value
 
     @field_validator("log_level", mode="before")
@@ -197,5 +287,20 @@ def validate_runtime_settings(settings: Settings) -> list[str]:
             )
         if "*" in settings.cors_origins:
             problems.append("CORS_ORIGINS must not be '*' in production.")
+        if settings.embedding_backend is EmbeddingBackend.DETERMINISTIC:
+            problems.append(
+                "EMBEDDING_BACKEND is 'deterministic', which produces vectors with no "
+                "semantic meaning. Retrieval would return confident, irrelevant "
+                "citations. Install requirements-embeddings.txt and set "
+                "EMBEDDING_BACKEND=sentence-transformers."
+            )
+
+    if settings.chunk_overlap_chars >= settings.chunk_size_chars:
+        # Overlap at or beyond the chunk size means each chunk restarts at or
+        # before the previous one did, so the chunker never advances.
+        problems.append(
+            f"CHUNK_OVERLAP_CHARS ({settings.chunk_overlap_chars}) must be smaller than "
+            f"CHUNK_SIZE_CHARS ({settings.chunk_size_chars})."
+        )
 
     return problems

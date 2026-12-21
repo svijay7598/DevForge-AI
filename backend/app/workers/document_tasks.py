@@ -22,8 +22,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.logging import get_logger
 from app.database.session import session_scope
 from app.models.document import Document, DocumentPage, DocumentProcessingJob
-from app.models.enums import DocumentStatus, PaginationFidelity, ProcessingJobStatus
+from app.models.enums import (
+    ChunkStatus,
+    DocumentStatus,
+    PaginationFidelity,
+    ProcessingJobStatus,
+)
+from app.rag.embeddings.base import Embedder
+from app.rag.embeddings.factory import get_embedder
 from app.rag.extraction import ExtractedPage, ExtractionError, extract
+from app.services.ingestion_service import (
+    GENERIC_INDEXING_FAILURE,
+    IngestionResult,
+    IngestionService,
+)
 from app.storage.base import DocumentStorage, StorageError
 from app.storage.factory import get_document_storage
 from app.utils.file_types import FileFormat
@@ -49,6 +61,7 @@ async def process_document_task(document_id: str, job_id: str) -> str:
             document_id=uuid.UUID(document_id),
             job_id=uuid.UUID(job_id),
             storage=get_document_storage(),
+            embedder=get_embedder(),
         )
     return status.value
 
@@ -59,6 +72,7 @@ async def process_document(
     document_id: uuid.UUID,
     job_id: uuid.UUID,
     storage: DocumentStorage,
+    embedder: Embedder | None = None,
 ) -> DocumentStatus:
     """Extract one document's text and record the outcome.
 
@@ -128,6 +142,15 @@ async def process_document(
 
     job.status = ProcessingJobStatus.SUCCEEDED.value
     job.finished_at = datetime.now(UTC)
+
+    # Indexing runs in the same transaction as extraction, so a document is
+    # never committed as READY with chunks from a previous version of its
+    # text still in the corpus. It is *not* allowed to fail the job: the
+    # extraction genuinely succeeded, the text is readable and downloadable,
+    # and only retrieval is affected. The document says so itself through
+    # `indexing_status`, which the UI renders.
+    ingestion = await _index(session, document, embedder)
+
     await session.commit()
 
     logger.info(
@@ -137,8 +160,40 @@ async def process_document(
         characters=extracted.character_count,
         fidelity=extracted.pagination.value,
         has_text=extracted.has_text,
+        chunks=ingestion.chunk_count,
+        indexing_status=ingestion.status.value,
     )
     return DocumentStatus.READY
+
+
+async def _index(
+    session: AsyncSession, document: Document, embedder: Embedder | None
+) -> IngestionResult:
+    """Chunk and embed, surviving anything the embedder throws.
+
+    The broad catch is deliberate. A model backend can raise almost
+    anything — a missing weights file, an OOM, a tokeniser assertion — and
+    none of those should turn a successfully extracted document into a
+    failed one.
+    """
+    service = IngestionService(session, embedder=embedder or get_embedder())
+    try:
+        return await service.ingest(document)
+    except Exception as exc:  # noqa: BLE001 - see docstring
+        logger.warning(
+            "document_indexing_error",
+            document_id=str(document.id),
+            detail=f"{type(exc).__name__}: {exc}"[:500],
+        )
+        document.indexing_status = ChunkStatus.FAILED.value
+        document.indexing_error = GENERIC_INDEXING_FAILURE
+        document.chunk_count = 0
+        return IngestionResult(
+            chunk_count=0,
+            embedding_model="",
+            status=ChunkStatus.FAILED,
+            error=GENERIC_INDEXING_FAILURE,
+        )
 
 
 async def _replace_pages(

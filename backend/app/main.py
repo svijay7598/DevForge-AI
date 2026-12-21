@@ -23,6 +23,7 @@ from app.core.logging import configure_logging, get_logger
 from app.database.cache import close_redis, get_redis
 from app.database.session import dispose_engine, get_engine
 from app.middleware.correlation import CorrelationIdMiddleware
+from app.rag.embeddings.factory import assert_embedding_dimension
 
 logger = get_logger(__name__)
 
@@ -51,6 +52,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
         for problem in problems:
             logger.warning("configuration_warning", problem=problem)
+
+    # Not advisory anywhere: see assert_embedding_dimension for why a
+    # width mismatch has no safe degraded mode.
+    assert_embedding_dimension(settings)
 
     # Touch both pools so a misconfiguration surfaces at boot, not on first
     # request. Failures are logged, not raised: the process should still come

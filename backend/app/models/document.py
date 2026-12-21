@@ -46,6 +46,7 @@ from app.database.base import (
     UUIDPrimaryKeyMixin,
 )
 from app.models.enums import (
+    ChunkStatus,
     DocumentKind,
     DocumentStatus,
     PaginationFidelity,
@@ -106,6 +107,26 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, Base):
     #: True when the file parsed but contained no selectable text — a scan.
     #: Distinct from a failure, and the user needs to know the difference.
     has_text_layer: Mapped[bool | None] = mapped_column(nullable=True)
+
+    # ---- retrieval indexing (Phase 4) ----
+    #: Whether this document's text has made it into the retrieval corpus.
+    #: Tracked separately from ``status`` because the two genuinely differ:
+    #: a document can extract perfectly and still fail to embed, and a user
+    #: who sees READY while the chat cannot find the document deserves an
+    #: explanation rather than a mystery.
+    indexing_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=ChunkStatus.PENDING.value
+    )
+    #: How many chunks it contributed. Zero with ``indexing_status=INDEXED``
+    #: is a real state: a scan with no text layer indexes to nothing.
+    chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    #: Which embedder produced them, so a model change can be detected
+    #: without opening the chunk rows.
+    embedding_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: User-facing reason indexing failed, kept apart from ``error_message``
+    #: so an indexing problem does not erase the extraction's own report.
+    indexing_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     #: User-facing reason the document is in FAILED state.
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

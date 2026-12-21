@@ -41,6 +41,9 @@ import { PROJECT_STYLES } from './project.styles';
         <a class="df-btn-quiet" [routerLink]="['/projects', item.id, 'documents']">
           Documents
         </a>
+        <a class="df-btn-quiet" [routerLink]="['/projects', item.id, 'chat']">
+          Ask documents
+        </a>
         @if (canUpdate()) {
           <a class="df-btn-quiet" [routerLink]="['/projects', item.id, 'edit']">
             Edit

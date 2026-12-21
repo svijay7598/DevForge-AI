@@ -91,18 +91,58 @@ corpus, and a tenant filter that depends on remembering to join through
 `document_processing_jobs` keeps every attempt, successful or not, so “why is
 this document stuck?” is a query rather than a log search.
 
-### Phase 4 — chunks and embeddings
-`document_chunks` · `knowledge_sources` · `retrieval_history`
+### Phase 4 — retrieval, conversations and usage · **shipped** (migration `0004`)
+`document_chunks` · `rag_conversations` · `rag_messages` · `rag_citations` ·
+`llm_usage`
 
-`document_chunks.embedding` is `VECTOR(768)` — matching
-`sentence-transformers/all-mpnet-base-v2`. `EMBEDDING_DIM` is a single
-constant, and a startup assertion fails loudly if the configured model's
-dimension differs from the column, so embeddings from incompatible models can
-never be mixed in one index.
+`document_chunks.embedding` is `VECTOR(768)`, matching
+`sentence-transformers/all-mpnet-base-v2`. The width is written down once, in
+`app/models/rag.py::EMBEDDING_DIMENSIONS` — SQLAlchemy builds the column at
+import time, so it cannot come from settings — and
+`assert_embedding_dimension` reconciles it with `EMBEDDING_DIM` in the
+application lifespan. That check is **fatal in every environment**, unlike
+the other configuration guards, because a width mismatch has no safe
+degraded mode: two vector spaces sharing one index make every distance
+arithmetically valid and semantically meaningless.
 
-An **HNSW** index is created on the embedding column once there is data
-(`vector_cosine_ops`). Project scoping is a `WHERE` clause applied *before*
-similarity — a correctness requirement, not an optimisation.
+The **HNSW** index is hand-written in the migration —
+`USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64)` —
+because Alembic cannot infer build parameters. It is *also* declared in the
+model's `__table_args__`, which is not duplication for its own sake: the CI
+drift check compares the live schema against the model metadata, and an
+index the model does not know about would be proposed for deletion on every
+autogenerate run.
+
+Project scoping is a `WHERE` clause applied *before* similarity, in the same
+statement as the `ORDER BY ... <=>`. This is a correctness requirement, not
+an optimisation: a post-filter on the global top-k reads another tenant's
+text into the process and silently returns fewer rows than asked for.
+`hnsw.ef_search` and `hnsw.iterative_scan` are set per transaction with
+`SET LOCAL`, so the values cannot leak onto the next checkout of a pooled
+connection.
+
+`embedding_model` is stored on every chunk and is a query predicate.
+Searching a corpus built by one model with a query embedded by another is
+refused outright.
+
+**Citations are denormalised on purpose.** `rag_citations` copies the
+document filename, page range and pagination fidelity rather than joining to
+`documents`. An answer given in March must still say what it cited after the
+document is deleted in April, and a foreign-key join would turn that history
+into nulls. The foreign keys are `ON DELETE SET NULL` for the same reason.
+
+`llm_usage` records **every** model call, successful or not: a request
+rejected with a 429 after 800 prompt tokens has consumed quota, and a table
+that only records successes understates spend by exactly the amount nobody is
+watching. `cost_usd` is `NUMERIC(12,6)` and **nullable** — written as NULL
+until Phase 10 resolves prices from the model registry, because a zero would
+read as "this call was free".
+
+Indexing state lives on `documents` (`indexing_status`, `chunk_count`,
+`embedding_model`, `indexed_at`, `indexing_error`) rather than in a side
+table. It is one-to-one with the document and read on every list request, and
+it is tracked separately from `status` because the two genuinely differ: a
+document can extract perfectly and still fail to embed.
 
 ### Phase 6 — requirements
 `requirements` · `requirement_dependencies` · `requirement_traceability` ·
