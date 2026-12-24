@@ -21,6 +21,8 @@ from httpx import AsyncClient
 from sqlalchemy import func, select
 
 from app.database.session import session_scope
+from app.models.document import Document
+from app.models.enums import ChunkStatus, DocumentStatus
 from app.models.rag import DocumentChunk, LlmUsage
 from tests.integration.helpers import (
     Account,
@@ -315,6 +317,81 @@ class TestIndexLifecycle:
         # the API so nobody mistakes these results for the real model's.
         assert body["semantic"] is False
         assert body["embedding_model"] == "hashed-bow-v1"
+
+    async def test_a_document_that_never_indexed_is_stalled_not_pending(
+        self, document_client: AsyncClient, workspace: tuple[Account, str]
+    ) -> None:
+        """The shape of every document uploaded before indexing existed:
+        extraction succeeded, nothing ever embedded it, and it will sit that
+        way for ever. Reporting it as pending told the user it was still
+        processing and that questions would work once it finished. Neither
+        half was true."""
+        account, project_id = workspace
+        document = await upload_and_index(document_client, account, project_id)
+
+        async with session_scope() as session:
+            row = await session.get(Document, uuid.UUID(document["id"]))
+            assert row is not None
+            row.status = DocumentStatus.READY.value
+            row.indexing_status = ChunkStatus.PENDING.value
+
+        response = await document_client.get(
+            f"/api/v1/projects/{project_id}/rag/status", headers=account.auth
+        )
+
+        body = response.json()
+        assert body["stalled_documents"] == 1
+        assert body["pending_documents"] == 0
+        assert body["indexed_documents"] == 0
+
+    async def test_a_document_still_being_processed_is_pending_not_stalled(
+        self, document_client: AsyncClient, workspace: tuple[Account, str]
+    ) -> None:
+        """The other direction matters just as much: calling a live job
+        stranded would send the user off to re-index something that was
+        about to finish on its own."""
+        account, project_id = workspace
+        document = await upload_and_index(document_client, account, project_id)
+
+        async with session_scope() as session:
+            row = await session.get(Document, uuid.UUID(document["id"]))
+            assert row is not None
+            row.status = DocumentStatus.PROCESSING.value
+            row.indexing_status = ChunkStatus.PENDING.value
+
+        response = await document_client.get(
+            f"/api/v1/projects/{project_id}/rag/status", headers=account.auth
+        )
+
+        body = response.json()
+        assert body["pending_documents"] == 1
+        assert body["stalled_documents"] == 0
+
+    async def test_the_document_itself_reports_whether_it_is_stranded(
+        self, document_client: AsyncClient, workspace: tuple[Account, str]
+    ) -> None:
+        """The retry affordance keys on this field, so it has to reach the
+        client. It did not exist on the response at all until now, which is
+        why the only thing the UI could gate on was extraction failure."""
+        account, project_id = workspace
+        document = await upload_and_index(document_client, account, project_id)
+
+        fresh = await document_client.get(
+            f"/api/v1/documents/{document['id']}", headers=account.auth
+        )
+        assert fresh.json()["indexing_stalled"] is False
+
+        async with session_scope() as session:
+            row = await session.get(Document, uuid.UUID(document["id"]))
+            assert row is not None
+            row.status = DocumentStatus.READY.value
+            row.indexing_status = ChunkStatus.PENDING.value
+
+        stranded = await document_client.get(
+            f"/api/v1/documents/{document['id']}", headers=account.auth
+        )
+        assert stranded.json()["indexing_stalled"] is True
+        assert stranded.json()["indexing_status"] == "pending"
 
     async def test_reuploading_the_same_document_does_not_duplicate_chunks(
         self, document_client: AsyncClient, workspace: tuple[Account, str]

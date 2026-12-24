@@ -8,6 +8,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.enums import (
+    ChunkStatus,
     DocumentKind,
     DocumentStatus,
     PaginationFidelity,
@@ -24,6 +25,13 @@ class DocumentSummary(BaseModel):
     content_type: str
     kind: DocumentKind
     status: DocumentStatus
+    #: Extraction and indexing are separate journeys and a document can sit
+    #: READY while the chat cannot see it at all. The UI could not tell the
+    #: difference until this was exposed.
+    indexing_status: ChunkStatus
+    #: True when nothing is going to move this document on its own. The one
+    #: signal the retry affordance is allowed to key on.
+    indexing_stalled: bool
     size_bytes: int
     page_count: int | None = None
     pagination_fidelity: PaginationFidelity | None = None

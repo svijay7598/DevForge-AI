@@ -10,10 +10,11 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, not_, select
 
 from app.api.deps import (
     AnswerGeneratorDep,
@@ -23,8 +24,8 @@ from app.api.deps import (
     SessionDep,
 )
 from app.core.logging import get_logger
-from app.models.document import Document
-from app.models.enums import ChunkStatus, MessageRole, RagAnswerStatus
+from app.models.document import INDEXING_STALE_AFTER, Document
+from app.models.enums import ChunkStatus, DocumentStatus, MessageRole, RagAnswerStatus
 from app.models.rag import RagCitation, RagMessage
 from app.schemas.rag import (
     AskRequest,
@@ -142,22 +143,41 @@ async def index_status(
     service = _service(session, context, embedder, generator)
     chunk_count = await service.corpus_size(project_id)
 
+    # Counted in SQL rather than by loading the rows: a project's document
+    # count is unbounded and this runs on every chat page load.
+    #
+    # ``pending`` and ``stalled`` are both "short of INDEXED" and were a single
+    # number until it turned out that number was being rendered as a promise.
+    # The split is the same rule ``indexing_is_stalled`` applies per document;
+    # see its docstring for why the distinction has to exist.
+    threshold = datetime.now(UTC) - INDEXING_STALE_AFTER
+    unindexed = Document.indexing_status.notin_(
+        [ChunkStatus.INDEXED.value, ChunkStatus.FAILED.value]
+    )
+    in_flight = and_(
+        Document.status.in_([DocumentStatus.PENDING.value, DocumentStatus.PROCESSING.value]),
+        Document.updated_at > threshold,
+    )
     counts = await session.execute(
-        select(Document.indexing_status, func.count())
+        select(
+            func.count().filter(Document.indexing_status == ChunkStatus.INDEXED.value),
+            func.count().filter(and_(unindexed, in_flight)),
+            func.count().filter(and_(unindexed, not_(in_flight))),
+            func.count().filter(Document.indexing_status == ChunkStatus.FAILED.value),
+        )
+        .select_from(Document)
         .where(Document.organization_id == context.organization_id)
         .where(Document.project_id == project_id)
         .where(Document.deleted_at.is_(None))
-        .group_by(Document.indexing_status)
     )
-    by_status = {status_value: int(total) for status_value, total in counts.all()}
+    indexed, pending, stalled, failed = counts.one()
     return ProjectIndexStatus(
         project_id=project_id,
         chunk_count=chunk_count,
-        indexed_documents=by_status.get(ChunkStatus.INDEXED.value, 0),
-        pending_documents=by_status.get(ChunkStatus.PENDING.value, 0)
-        + by_status.get(ChunkStatus.CHUNKING.value, 0)
-        + by_status.get(ChunkStatus.EMBEDDING.value, 0),
-        failed_documents=by_status.get(ChunkStatus.FAILED.value, 0),
+        indexed_documents=int(indexed),
+        pending_documents=int(pending),
+        stalled_documents=int(stalled),
+        failed_documents=int(failed),
         embedding_model=embedder.model_id,
         semantic=embedder.carries_semantics,
     )

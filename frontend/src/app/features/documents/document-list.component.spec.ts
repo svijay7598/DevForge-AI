@@ -40,6 +40,8 @@ function summary(overrides: Partial<DocumentSummary> = {}): DocumentSummary {
     content_type: 'application/pdf',
     kind: 'srs',
     status: 'ready',
+    indexing_status: 'indexed',
+    indexing_stalled: false,
     size_bytes: 2048,
     page_count: 12,
     pagination_fidelity: 'exact',

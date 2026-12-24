@@ -35,6 +35,7 @@ const READY_STATUS: ProjectIndexStatus = {
   chunk_count: 42,
   indexed_documents: 2,
   pending_documents: 0,
+  stalled_documents: 0,
   failed_documents: 0,
   embedding_model: "sentence-transformers/all-mpnet-base-v2",
   semantic: true,
@@ -225,6 +226,42 @@ describe("ChatComponent", () => {
     expect(element.textContent).toContain(
       "Nothing in this project has been indexed yet",
     );
+  });
+
+  it("promises completion only for documents that are genuinely in flight", async () => {
+    const element = await render({
+      ...READY_STATUS,
+      chunk_count: 0,
+      pending_documents: 2,
+    });
+
+    expect(element.textContent).toContain("still processing");
+    expect(element.textContent).toContain("once they finish");
+  });
+
+  it("does not promise completion for documents that will never finish", async () => {
+    // The bug: stranded documents were counted as pending and rendered as
+    // "still processing -- questions will work once they finish". Nothing
+    // was processing and nothing would ever finish.
+    const element = await render({
+      ...READY_STATUS,
+      chunk_count: 0,
+      pending_documents: 0,
+      stalled_documents: 3,
+    });
+
+    expect(element.textContent).not.toContain("still processing");
+    expect(element.textContent).not.toContain("once they finish");
+    expect(element.textContent).toContain("never indexed");
+  });
+
+  it("flags stranded documents even once other documents are searchable", async () => {
+    // Partial corpora are the dangerous case: answers look fine while the
+    // document the user is asking about is silently absent.
+    const element = await render({ ...READY_STATUS, stalled_documents: 1 });
+
+    expect(element.textContent).toContain("never indexed");
+    expect(element.textContent).toContain("cannot cite them");
   });
 
   it("warns when the offline embedding backend is in use", async () => {

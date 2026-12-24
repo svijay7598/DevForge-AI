@@ -22,7 +22,7 @@ Three tables, each earning its place:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
@@ -56,6 +56,36 @@ from app.models.enums import (
 if TYPE_CHECKING:
     from app.models.identity import Organization, User
     from app.models.project import Project
+
+
+#: How long a document may sit short of INDEXED before "still processing"
+#: stops being a credible description of it. Extraction and embedding together
+#: take seconds, so this is generous by two orders of magnitude on purpose:
+#: the point is to never call a live job stalled, not to notice quickly.
+INDEXING_STALE_AFTER = timedelta(minutes=15)
+
+
+def indexing_is_stalled(
+    *,
+    status: str,
+    indexing_status: str,
+    updated_at: datetime,
+    now: datetime | None = None,
+) -> bool:
+    """Whether this document will reach the corpus without being asked again.
+
+    A document short of INDEXED is only genuinely in flight while extraction
+    is still running *and* it has been touched recently. Anything else is
+    stranded: a document that extracted cleanly but was uploaded before
+    indexing existed, or one whose task died between BRPOP and completion.
+    Both look identical to "pending" in the column, and both will sit there
+    for ever, so the distinction has to be drawn somewhere. Here.
+    """
+    if indexing_status in (ChunkStatus.INDEXED.value, ChunkStatus.FAILED.value):
+        return False
+    if status not in (DocumentStatus.PENDING.value, DocumentStatus.PROCESSING.value):
+        return True
+    return updated_at <= (now or datetime.now(UTC)) - INDEXING_STALE_AFTER
 
 
 class Document(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, Base):
@@ -161,6 +191,15 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, Base):
     @property
     def fidelity(self) -> PaginationFidelity | None:
         return PaginationFidelity(self.pagination_fidelity) if self.pagination_fidelity else None
+
+    @property
+    def indexing_stalled(self) -> bool:
+        """Serialised to the API so the UI can offer a way out."""
+        return indexing_is_stalled(
+            status=self.status,
+            indexing_status=self.indexing_status,
+            updated_at=self.updated_at,
+        )
 
 
 class DocumentPage(UUIDPrimaryKeyMixin, TimestampMixin, Base):

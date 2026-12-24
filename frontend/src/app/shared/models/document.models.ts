@@ -56,6 +56,13 @@ export interface ProcessingJob {
   readonly created_at: string;
 }
 
+export type IndexingStatus =
+  | 'pending'
+  | 'chunking'
+  | 'embedding'
+  | 'indexed'
+  | 'failed';
+
 export interface DocumentSummary {
   readonly id: string;
   readonly project_id: string;
@@ -63,6 +70,13 @@ export interface DocumentSummary {
   readonly content_type: string;
   readonly kind: DocumentKind;
   readonly status: DocumentStatus;
+  /**
+   * Where the document sits in the embedding pipeline. Separate from
+   * `status`: a document can extract cleanly and still never be indexed.
+   */
+  readonly indexing_status: IndexingStatus;
+  /** True when nothing will move this document on unless it is asked again. */
+  readonly indexing_stalled: boolean;
   readonly size_bytes: number;
   readonly page_count: number | null;
   readonly pagination_fidelity: PaginationFidelity | null;

@@ -182,8 +182,8 @@ const MAX_LIVE_STREAMS = 5;
               <td>{{ kindLabel(item.kind) }}</td>
               <td>
                 <df-status-badge
-                  [status]="badgeStatus(item.status)"
-                  [label]="item.status"
+                  [status]="badgeStatus(item)"
+                  [label]="statusLabel(item)"
                 />
               </td>
               <td>{{ pageSummary(item) }}</td>
@@ -278,10 +278,19 @@ export class DocumentListComponent {
     return DOCUMENT_KIND_LABELS[kind];
   }
 
-  protected badgeStatus(status: DocumentStatus): 'ok' | 'degraded' | 'down' {
-    if (status === 'ready') return 'ok';
-    if (status === 'failed') return 'down';
+  protected badgeStatus(item: DocumentSummary): 'ok' | 'degraded' | 'down' {
+    if (item.status === 'failed') return 'down';
+    // A stranded document is READY and would otherwise show a green "ready"
+    // while the chat cannot see it at all -- the exact contradiction that
+    // sent someone to the documents list looking for an explanation.
+    if (item.indexing_stalled) return 'degraded';
+    if (item.status === 'ready') return 'ok';
     return 'degraded';
+  }
+
+  protected statusLabel(item: DocumentSummary): string {
+    if (item.status !== 'failed' && item.indexing_stalled) return 'not indexed';
+    return item.status;
   }
 
   /** Pages, with the fidelity hedge where one is owed. */

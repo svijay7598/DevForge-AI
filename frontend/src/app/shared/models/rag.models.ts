@@ -93,7 +93,10 @@ export interface ProjectIndexStatus {
   readonly project_id: string;
   readonly chunk_count: number;
   readonly indexed_documents: number;
+  /** Genuinely in flight — extraction is running and these will finish. */
   readonly pending_documents: number;
+  /** Short of indexed with nothing working on them. Never finishes unaided. */
+  readonly stalled_documents: number;
   readonly failed_documents: number;
   readonly embedding_model: string;
   /**

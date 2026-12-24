@@ -118,7 +118,13 @@ class ProjectIndexStatus(BaseModel):
     project_id: uuid.UUID
     chunk_count: int
     indexed_documents: int
+    #: Genuinely in flight: extraction is running and was touched recently.
+    #: These really will finish, so promising as much is honest.
     pending_documents: int
+    #: Short of INDEXED with nothing working on them. Counted apart from
+    #: ``pending_documents`` because telling someone their documents are
+    #: "still processing" when no job exists is a promise that never lands.
+    stalled_documents: int
     failed_documents: int
     embedding_model: str
     #: False for the offline lexical backend, which matches words rather

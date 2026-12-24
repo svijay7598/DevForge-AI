@@ -66,14 +66,20 @@ const PAGE_WINDOW = 25;
         >
           {{ downloading() ? 'Preparing…' : 'Download' }}
         </button>
-        @if (canUpload() && item.status === 'failed') {
+        <!--
+          Gated on item.status === 'failed' until it turned out that stranded
+          documents are usually status READY: they extracted perfectly and
+          then were never indexed, so the one control that could rescue them
+          was the one the template refused to draw.
+        -->
+        @if (canUpload() && (item.status === 'failed' || item.indexing_stalled)) {
           <button
             type="button"
             class="df-btn-quiet"
             [disabled]="retrying()"
             (click)="retry(item)"
           >
-            {{ retrying() ? 'Retrying…' : 'Retry extraction' }}
+            {{ retrying() ? 'Retrying…' : retryLabel(item) }}
           </button>
         }
         @if (canDelete()) {
@@ -112,6 +118,25 @@ const PAGE_WINDOW = 25;
               [status]="badgeStatus(item.status)"
               [label]="item.status"
             />
+          </dd>
+          <!--
+            Extraction and indexing are reported separately because they
+            genuinely differ. A document can read READY here and still be
+            invisible to every question, which is the state that used to
+            have no explanation anywhere in the UI.
+          -->
+          <dt>Searchable</dt>
+          <dd>
+            <df-status-badge
+              [status]="indexBadge(item)"
+              [label]="indexLabel(item)"
+            />
+            @if (item.indexing_stalled) {
+              <span class="hint">
+                Extracted, but never added to the search index — it will not
+                start on its own.
+              </span>
+            }
           </dd>
           <dt>Classification</dt>
           <dd>
@@ -348,11 +373,32 @@ export class DocumentDetailComponent {
     }
   }
 
+  protected indexBadge(item: DocumentDetail): 'ok' | 'degraded' | 'down' {
+    if (item.indexing_status === 'indexed') return 'ok';
+    if (item.indexing_status === 'failed') return 'down';
+    return 'degraded';
+  }
+
+  protected indexLabel(item: DocumentDetail): string {
+    if (item.indexing_status === 'indexed') return 'indexed';
+    if (item.indexing_status === 'failed') return 'indexing failed';
+    return item.indexing_stalled ? 'not indexed' : 'indexing';
+  }
+
+  /** "Retry extraction" is a lie for a document that extracted cleanly. */
+  protected retryLabel(item: DocumentDetail): string {
+    return item.status === 'failed' ? 'Retry extraction' : 'Index this document';
+  }
+
   protected async retry(item: DocumentDetail): Promise<void> {
     this.retrying.set(true);
     try {
       await firstValueFrom(this.api.reprocess(item.id));
-      this.notifications.success('Extraction queued again.');
+      this.notifications.success(
+        item.status === 'failed'
+          ? 'Extraction queued again.'
+          : 'Queued for indexing. It will become searchable shortly.',
+      );
       await this.load(item.id);
     } catch (caught) {
       this.notifications.error(

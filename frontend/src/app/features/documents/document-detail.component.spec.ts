@@ -39,6 +39,8 @@ function detail(overrides: Partial<DocumentDetail> = {}): DocumentDetail {
     content_type: 'application/pdf',
     kind: 'srs',
     status: 'ready',
+    indexing_status: 'indexed',
+    indexing_stalled: false,
     size_bytes: 2048,
     checksum: 'a'.repeat(64),
     page_count: 2,
@@ -178,6 +180,47 @@ describe('DocumentDetailComponent', () => {
       detail({ status: 'failed', error_message: 'Corrupt file.' }),
     );
     expect(element.textContent).toContain('Retry extraction');
+  });
+
+  it('offers indexing for a document that extracted but was never indexed', async () => {
+    // The bug this replaces: the control was drawn only for status
+    // 'failed', so a stranded READY document -- the common case -- showed no
+    // way out at all.
+    auth.grant('document:upload');
+    const element = await render(
+      detail({ status: 'ready', indexing_status: 'pending', indexing_stalled: true }),
+    );
+    expect(element.textContent).toContain('Index this document');
+  });
+
+  it('does not call it a retry when extraction never failed', async () => {
+    auth.grant('document:upload');
+    const element = await render(
+      detail({ status: 'ready', indexing_status: 'pending', indexing_stalled: true }),
+    );
+    expect(element.textContent).not.toContain('Retry extraction');
+  });
+
+  it('offers nothing for a healthy indexed document', async () => {
+    auth.grant('document:upload');
+    const element = await render(detail());
+    expect(element.textContent).not.toContain('Index this document');
+    expect(element.textContent).not.toContain('Retry extraction');
+  });
+
+  it('says plainly when an extracted document is not searchable', async () => {
+    const element = await render(
+      detail({ status: 'ready', indexing_status: 'pending', indexing_stalled: true }),
+    );
+    expect(element.textContent).toContain('Searchable');
+    expect(element.textContent).toContain('not indexed');
+    expect(element.textContent).toContain('will not start on its own');
+  });
+
+  it('reports a healthy document as indexed without the warning', async () => {
+    const element = await render(detail());
+    expect(element.textContent).toContain('indexed');
+    expect(element.textContent).not.toContain('will not start on its own');
   });
 
   it('hides delete from someone without the permission', async () => {

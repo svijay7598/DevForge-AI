@@ -68,9 +68,21 @@ import { RAG_STYLES } from "./rag.styles";
           @if (status.pending_documents > 0) {
             {{ status.pending_documents }} document(s) are still processing —
             questions will work once they finish.
+          } @else if (status.stalled_documents > 0) {
+            {{ status.stalled_documents }} document(s) were uploaded but never
+            indexed, and will not start on their own. Open
+            <a [routerLink]="['/projects', id(), 'documents']">Documents</a>
+            and re-index them.
           } @else {
             Upload a BRD, SRS or FRD to get started.
           }
+        </div>
+      } @else if (status.stalled_documents > 0) {
+        <div class="index-note" data-tone="warn">
+          {{ status.stalled_documents }} document(s) were uploaded but never
+          indexed, so answers cannot cite them. Open
+          <a [routerLink]="['/projects', id(), 'documents']">Documents</a>
+          and re-index them.
         </div>
       } @else if (!status.semantic) {
         <div class="index-note" data-tone="info">
