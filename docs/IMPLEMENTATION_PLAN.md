@@ -197,12 +197,14 @@ up. Correctness never depended on it; recall does.
   range they span. A document shorter than the minimum is still indexed —
   applying the minimum to the whole document would make short files
   permanently unsearchable. See [ADR-0011](adr/0011-character-chunking-with-page-spans.md).
-- **Embeddings** (`app/rag/embeddings/`). An `Embedder` protocol with two
-  backends: the specified `all-mpnet-base-v2` and a deterministic lexical
-  stand-in for offline and CI use. The stand-in reports
+- **Embeddings** (`app/rag/embeddings/`). An `Embedder` protocol with three
+  backends: the specified `all-mpnet-base-v2`, a deterministic lexical
+  stand-in for offline and CI use, and Azure OpenAI
+  `text-embedding-3-small` at 768 dimensions. The stand-in reports
   `carries_semantics = false` all the way to the chat screen, production
   refuses to start on it, and each backend owns its own distance threshold.
-  See [ADR-0010](adr/0010-offline-embedding-backend.md).
+  See [ADR-0010](adr/0010-offline-embedding-backend.md) and
+  [ADR-0012](adr/0012-azure-openai-embeddings.md).
 - **Migration `0004`** — `document_chunks` (with the hand-written HNSW index,
   `m = 16`, `ef_construction = 64`, `vector_cosine_ops`), `rag_conversations`,
   `rag_messages`, `rag_citations`, `llm_usage`, plus indexing state on
@@ -231,8 +233,13 @@ up. Correctness never depended on it; recall does.
 
 - [ADR-0010](adr/0010-offline-embedding-backend.md) — two embedding backends,
   with the offline one as the default; why torch is not in `pyproject.toml`.
+  Amended afterwards: `download.pytorch.org` turned out to be reachable, and
+  the hosted-API option was reconsidered.
 - [ADR-0011](adr/0011-character-chunking-with-page-spans.md) — character
   windows that remember which pages they crossed.
+- [ADR-0012](adr/0012-azure-openai-embeddings.md) — Azure OpenAI as a third
+  embedding backend, added after Phase 4 closed; 768 via the `dimensions`
+  parameter so no migration was needed.
 
 ### What this phase does **not** include
 
@@ -243,10 +250,13 @@ up. Correctness never depended on it; recall does.
 - **No cost figures.** `llm_usage.cost_usd` is written as NULL, not zero: a
   zero would read as "this call was free" rather than "we have not priced it
   yet". Pricing resolves from the model registry in Phase 10.
-- **The real embedding model is code-complete but unexercised here.**
-  `huggingface.co` and `download.pytorch.org` are both blocked from this
-  machine (ADR-0010). The offline backend is what every number below was
-  measured with.
+- **The `sentence-transformers` backend is code-complete but unexercised
+  here.** `huggingface.co` is blocked from this machine (ADR-0010). The
+  offline backend is what every number below was measured with. A third
+  backend, `azure-openai`, was added after this phase closed and needs no
+  model download — [ADR-0012](adr/0012-azure-openai-embeddings.md) — and has
+  since been verified live, with its distance threshold measured at 0.73
+  against the same fixture.
 
 ### Verified
 

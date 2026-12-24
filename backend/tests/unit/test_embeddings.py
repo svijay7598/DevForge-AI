@@ -12,8 +12,10 @@ from __future__ import annotations
 import math
 
 import pytest
+from pydantic import SecretStr
 
 from app.core.config import EmbeddingBackend, Settings
+from app.rag.embeddings.azure_openai import AzureOpenAIEmbedder
 from app.rag.embeddings.base import EmbeddingModelUnavailableError
 from app.rag.embeddings.deterministic import MODEL_ID, DeterministicEmbedder
 from app.rag.embeddings.factory import assert_embedding_dimension, build_embedder
@@ -125,15 +127,28 @@ async def test_sentence_transformer_backend_explains_how_to_install_itself() -> 
 
 
 def test_factory_honours_the_configured_backend() -> None:
-    offline = build_embedder(
-        Settings(_env_file=None, embedding_backend=EmbeddingBackend.DETERMINISTIC)
-    )
-    local = build_embedder(
-        Settings(_env_file=None, embedding_backend=EmbeddingBackend.SENTENCE_TRANSFORMERS)
-    )
+    """Every member of the enum must map to a backend.
 
-    assert isinstance(offline, DeterministicEmbedder)
-    assert isinstance(local, SentenceTransformerEmbedder)
+    `build_embedder` is an exhaustive `match`, so a new enum member with no
+    case arm fails here rather than at the first document ingested.
+    """
+    built = {
+        backend: build_embedder(
+            Settings(
+                _env_file=None,
+                embedding_backend=backend,
+                # Only read by the Azure arm; harmless for the others.
+                azure_openai_endpoint="https://example.openai.azure.com",
+                azure_openai_api_key=SecretStr("test-key"),
+                azure_openai_embedding_deployment="embed",
+            )
+        )
+        for backend in EmbeddingBackend
+    }
+
+    assert isinstance(built[EmbeddingBackend.DETERMINISTIC], DeterministicEmbedder)
+    assert isinstance(built[EmbeddingBackend.SENTENCE_TRANSFORMERS], SentenceTransformerEmbedder)
+    assert isinstance(built[EmbeddingBackend.AZURE_OPENAI], AzureOpenAIEmbedder)
 
 
 def test_startup_refuses_a_width_that_does_not_match_the_column() -> None:

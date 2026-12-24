@@ -1,6 +1,7 @@
 # ADR-0010 — Two embedding backends, with the offline one as the default
 
-**Status:** Accepted · Phase 4
+**Status:** Accepted · Phase 4 · **amended — see "Revisited" below and
+[ADR-0012](0012-azure-openai-embeddings.md)**
 
 ## Context
 
@@ -13,13 +14,26 @@ and it cannot:
 | Host | Result |
 |---|---|
 | `huggingface.co`, `hf.co`, `hf-mirror.com` | connection reset, from host **and** container |
-| `download.pytorch.org` (CPU wheel index) | TLS intercepted — certificate issued by `CN=auth.zucisystems.com` |
+| `download.pytorch.org` (CPU wheel index) | ~~TLS intercepted~~ — **see correction below** |
 | PyPI, npm | reachable |
 
-So the model weights cannot be downloaded, and the CPU-only torch wheels
-cannot be installed either. Installing `torch` from PyPI instead works, but
-the Linux wheel pulls **17 NVIDIA CUDA packages** — several gigabytes — onto
-a CPU-only image, which is not something to put in a default dependency set.
+> **Correction (2026-12-23).** The `download.pytorch.org` row was wrong. The
+> bare root returns 403, which is what that conclusion was generalised from;
+> the wheel index beneath it (`/whl/cpu/`) serves normally and `pip` resolves
+> `torch==2.16.0+cpu` against it with a hash. The CDN it redirects to does
+> present a corporate MITM certificate that OpenSSL rejects as *"Missing
+> Authority Key Identifier"*, but pip 26 uses `truststore` and reads the
+> Windows certificate store, where that root is present, so the install path
+> works. **Only `huggingface.co` is genuinely blocked**, and only the API
+> host — its weight CDN (`cas-bridge.xethub.hf.co`) is reachable.
+>
+> This does not change the decision. The weights still cannot be resolved
+> without the API host, which is what makes the model unusable here.
+
+So the model weights cannot be downloaded. Installing `torch` from PyPI
+works, but the Linux wheel pulls **17 NVIDIA CUDA packages** — several
+gigabytes — onto a CPU-only image, which is not something to put in a
+default dependency set.
 
 Three options were considered.
 
@@ -90,7 +104,40 @@ in production.
   `embedding_model` is stored on every chunk and is a `WHERE` predicate at
   query time; a project embedded offline must be re-ingested before the real
   model can search it, and the API says so rather than returning nonsense.
-* Until `huggingface.co` and `download.pytorch.org` are reachable, the real
-  backend is **code-complete but unexercised on this machine**. It is not
-  claimed as tested, and the only test it has asserts that it fails with an
-  actionable message rather than an `ImportError`.
+* Until `huggingface.co` is reachable, the real backend is **code-complete
+  but unexercised on this machine**. It is not claimed as tested, and the
+  only test it has asserts that it fails with an actionable message rather
+  than an `ImportError`.
+
+## Revisited (2026-12-23) — the hosted option, reconsidered
+
+This ADR rejected a hosted embedding API in one line: *"embedding a document
+means sending every chunk of it to a third party, and these are confidential
+requirement documents."* That reasoning was sound for the premise it was
+written under, and the premise turned out to be wrong.
+
+**DevForge AI is a personal project on a personal Azure subscription, not a
+Zuci project, and the documents in it are not client material.** There is no
+confidential corpus to protect, so the objection does not apply. A third
+backend — Azure OpenAI `text-embedding-3-small` — is therefore added in
+[ADR-0012](0012-azure-openai-embeddings.md).
+
+Two further findings sharpened the choice:
+
+* The blockage is a **distribution channel** problem, not a model problem.
+  Essentially every open-weight embedding model resolves through Hugging
+  Face, so substituting bge, e5, MiniLM, gte or nomic for mpnet changes the
+  filename and nothing else. Ollama's registry, GitHub release assets and
+  Qdrant's retired fastembed mirror are all blocked or gone as well.
+* A hosted model needs **no weights at all**, which also removes torch and
+  roughly 2.5 GB of CUDA runtime from an image that will never have a GPU.
+
+What has **not** changed:
+
+* `deterministic` remains the default, so CI and a fresh clone still work
+  with zero credentials.
+* `sentence-transformers` remains the spec-mandated backend and stays in the
+  tree for when `huggingface.co` is unblocked.
+* If this ever becomes a Zuci project handling client BRDs, **the original
+  objection returns in full** and `azure-openai` must be reviewed again
+  before it touches that corpus.

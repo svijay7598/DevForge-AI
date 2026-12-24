@@ -17,6 +17,7 @@ from app.core.config import (
     get_settings,
 )
 from app.models.rag import EMBEDDING_DIMENSIONS
+from app.rag.embeddings.azure_openai import AzureOpenAIEmbedder
 from app.rag.embeddings.base import Embedder
 from app.rag.embeddings.deterministic import DeterministicEmbedder
 from app.rag.embeddings.sentence_transformer import SentenceTransformerEmbedder
@@ -54,6 +55,17 @@ def build_embedder(settings: Settings) -> Embedder:
                 expected_dimension=settings.embedding_dim,
                 cache_dir=settings.embedding_cache_dir or None,
                 batch_size=settings.embedding_batch_size,
+            )
+        case EmbeddingBackend.AZURE_OPENAI:
+            return AzureOpenAIEmbedder(
+                endpoint=settings.azure_openai_endpoint,
+                api_key=settings.azure_openai_api_key,
+                deployment=settings.azure_openai_embedding_deployment,
+                model=settings.azure_openai_embedding_model,
+                dimensions=settings.embedding_dim,
+                api_version=settings.azure_openai_embedding_api_version,
+                batch_size=settings.embedding_batch_size,
+                timeout=settings.azure_openai_embedding_timeout_seconds,
             )
         case EmbeddingBackend.DETERMINISTIC:
             return DeterministicEmbedder(settings.embedding_dim)

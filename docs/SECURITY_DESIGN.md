@@ -121,6 +121,20 @@ Two further properties hold in this phase and are tested:
   mock. A project reaches a live provider only when its settings carry an
   explicit `use_live_models` opt-in, so uploading a document to a project
   nobody has configured cannot send its contents to a third party.
+
+  **One backend is an explicit exception, and it is opt-in.** Setting
+  `EMBEDDING_BACKEND=azure-openai` sends **every chunk of every indexed
+  document** to Azure OpenAI. The other two embedders (`deterministic`,
+  `sentence-transformers`) run in-process and send nothing. This is the only
+  place in the platform where document *content* leaves the machine without a
+  per-project opt-in — the embedding backend is deployment-wide, so choosing
+  it is a decision about the whole deployment's corpus, not one project's.
+  It was accepted only because this is a personal project with no client
+  material; [ADR-0012](adr/0012-azure-openai-embeddings.md) and ADR-0010's
+  "Revisited" section record the reasoning, and both say that a corporate
+  corpus would require re-reviewing it. The credential is a `SecretStr`, is
+  never returned by any endpoint, and a test asserts it reaches no exception
+  message and no log record on any failure path.
 - **Errors do not echo document text.** Provider error messages are truncated
   to 500 characters into `llm_usage.error_message` and never surfaced to the
   user; the chat shows a fixed sentence instead. An embedding or parser
@@ -278,9 +292,16 @@ Stated plainly, because an unstated gap is worse than a known one:
   reliably** (ADR-0010). It is refused in production and labelled in the UI,
   but on a development machine a confident-looking answer may rest on a
   passage retrieved by coincidence.
+- **`azure-openai` embedding egress is deployment-wide, not per project.**
+  Unlike live chat models, which a project opts into with `use_live_models`,
+  the embedding backend is one setting for the whole deployment. There is no
+  way to index one project locally and another in Azure. See §4.
 - Upload-specific gaps are listed at the end of §7.
 
 At boot, `validate_runtime_settings` refuses to start a production deployment
 with a missing or short `JWT_SECRET`, a missing `DEVFORGE_MASTER_KEY`, or
-`CORS_ORIGINS=*`. In development it logs the same findings as warnings rather
-than failing, so a fresh clone still runs.
+`CORS_ORIGINS=*`. It also refuses, **in every environment**, to start with
+`EMBEDDING_BACKEND=azure-openai` and incomplete Azure credentials — a backend
+without its credentials has no safe degraded mode, since any fallback would
+silently change the vector space. In development the other findings are
+logged as warnings rather than failing, so a fresh clone still runs.

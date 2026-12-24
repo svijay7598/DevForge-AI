@@ -25,6 +25,11 @@ BASE_ENV = {
     "REDIS_URL": "redis://localhost:6379/1",
     "JWT_SECRET": "test-secret-not-used-in-production-32b+",
     "CORS_ORIGINS": "http://localhost:4200",
+    # Pinned rather than left to the default. The default happens to be
+    # `deterministic` today, so this changes nothing — but the suite must
+    # never reach a billed API because someone exported EMBEDDING_BACKEND in
+    # their shell, and "it works because of a default" is not isolation.
+    "EMBEDDING_BACKEND": "deterministic",
 }
 
 # Keys a developer may legitimately have in their real .env or shell which

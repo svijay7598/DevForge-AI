@@ -112,6 +112,40 @@ class TestPhase4Settings:
         problems = validate_runtime_settings(settings)
         assert not any("EMBEDDING_BACKEND" in problem for problem in problems)
 
+    def test_production_accepts_the_azure_embedder(self, make_settings) -> None:
+        settings = make_settings(
+            APP_ENV="production",
+            EMBEDDING_BACKEND="azure-openai",
+            AZURE_OPENAI_ENDPOINT="https://example.openai.azure.com",
+            AZURE_OPENAI_API_KEY="test-key",
+            AZURE_OPENAI_EMBEDDING_DEPLOYMENT="embed",
+            JWT_SECRET="x" * 48,
+            DEVFORGE_MASTER_KEY="y" * 48,
+            CORS_ORIGINS="https://app.test",
+        )
+        problems = validate_runtime_settings(settings)
+        assert not any("EMBEDDING_BACKEND" in problem for problem in problems)
+
+    def test_azure_without_credentials_is_refused_in_every_environment(self, make_settings) -> None:
+        """Not a production-only check.
+
+        A backend selected without its credentials has no safe degraded mode:
+        falling back to another embedder would silently change the vector
+        space, and starting anyway just moves the failure to the first
+        document ingested, far from the setting that caused it.
+        """
+        settings = make_settings(
+            APP_ENV="development",
+            EMBEDDING_BACKEND="azure-openai",
+            AZURE_OPENAI_ENDPOINT="https://example.openai.azure.com",
+            JWT_SECRET="x" * 48,
+        )
+        problems = validate_runtime_settings(settings)
+        missing = [problem for problem in problems if "AZURE_OPENAI_API_KEY" in problem]
+        assert missing, problems
+        assert "AZURE_OPENAI_EMBEDDING_DEPLOYMENT" in missing[0]
+        assert "AZURE_OPENAI_ENDPOINT" not in missing[0]
+
     def test_overlap_at_or_above_chunk_size_is_refused_everywhere(self, make_settings) -> None:
         # Each window would start at or before the previous one, and the
         # splitter would never terminate.

@@ -48,6 +48,11 @@ class EmbeddingBackend(StrEnum):
     #: the network. Requires `requirements-embeddings.txt` to be installed
     #: and the weights to be present.
     SENTENCE_TRANSFORMERS = "sentence-transformers"
+    #: Azure OpenAI `text-embedding-3-small`, called over HTTPS. Real
+    #: semantics without a model download, which is what makes it usable on
+    #: a network that cannot reach huggingface.co. Unlike the two local
+    #: backends it **sends chunk text off the machine** — see docs/adr/0012.
+    AZURE_OPENAI = "azure-openai"
     #: Seeded hashing. Carries no semantics whatsoever — it exists so the
     #: stack boots, CI runs and the plumbing is testable with no model
     #: download. Refused in production by `validate_runtime_settings`.
@@ -125,8 +130,29 @@ class Settings(BaseSettings):
     #: Where model weights are cached. Set so a container can bake them into
     #: the image rather than download on first request.
     embedding_cache_dir: str = ""
-    #: Texts per forward pass during ingestion.
+    #: Texts per forward pass during ingestion. Also the number of inputs
+    #: sent per request by the Azure backend.
     embedding_batch_size: int = 16
+
+    # ---- Azure OpenAI embeddings (EMBEDDING_BACKEND=azure-openai) ----
+    # `azure_openai_endpoint` and `azure_openai_api_key` above are shared with
+    # the chat path on purpose: one Azure resource normally serves both a chat
+    # and an embedding deployment behind the same key. Only what genuinely
+    # differs per deployment is repeated here.
+    #
+    #: The *deployment* name chosen in Azure, which is not the model name.
+    #: Deliberately absent from the embedder's `model_id`: deployment names
+    #: differ per environment, and putting one into corpus identity would
+    #: partition the same vectors between dev and prod.
+    azure_openai_embedding_deployment: str = ""
+    #: Which model the deployment serves. This *is* part of corpus identity.
+    azure_openai_embedding_model: str = "text-embedding-3-small"
+    #: Separate from `azure_openai_api_version`, which the chat path owns and
+    #: defaults to empty. The `dimensions` parameter — what lets a 1536-wide
+    #: model fill a vector(768) column — needs this GA version or later, so it
+    #: cannot be left to whatever chat happens to be pinned at.
+    azure_openai_embedding_api_version: str = "2024-10-21"
+    azure_openai_embedding_timeout_seconds: float = 30.0
 
     # ---- Chunking ----
     #: Target characters per chunk, not tokens. The real token count needs
@@ -291,8 +317,32 @@ def validate_runtime_settings(settings: Settings) -> list[str]:
             problems.append(
                 "EMBEDDING_BACKEND is 'deterministic', which produces vectors with no "
                 "semantic meaning. Retrieval would return confident, irrelevant "
-                "citations. Install requirements-embeddings.txt and set "
-                "EMBEDDING_BACKEND=sentence-transformers."
+                "citations. Use 'sentence-transformers' (install "
+                "requirements-embeddings.txt) or 'azure-openai'."
+            )
+
+    # Checked in *every* environment, not just production: a backend selected
+    # without its credentials has no degraded mode. Falling back to another
+    # embedder would silently change the vector space, and starting anyway
+    # would fail on the first chunk ingested rather than here, where the
+    # message can name the setting that is missing.
+    if settings.embedding_backend is EmbeddingBackend.AZURE_OPENAI:
+        missing = [
+            name
+            for name, value in (
+                ("AZURE_OPENAI_ENDPOINT", settings.azure_openai_endpoint),
+                ("AZURE_OPENAI_API_KEY", settings.azure_openai_api_key.get_secret_value()),
+                (
+                    "AZURE_OPENAI_EMBEDDING_DEPLOYMENT",
+                    settings.azure_openai_embedding_deployment,
+                ),
+            )
+            if not value.strip()
+        ]
+        if missing:
+            problems.append(
+                f"EMBEDDING_BACKEND is 'azure-openai' but {', '.join(missing)} "
+                "is not set. Embedding would fail on the first document."
             )
 
     if settings.chunk_overlap_chars >= settings.chunk_size_chars:

@@ -25,6 +25,13 @@ checkpoint.
 > [ADR-0010](docs/adr/0010-offline-embedding-backend.md) for why the offline
 > embedding backend exists and what it cannot do.
 >
+> **Three embedding backends**, chosen with `EMBEDDING_BACKEND`:
+> `deterministic` (offline, lexical, the zero-credential default),
+> `sentence-transformers` (the local `all-mpnet-base-v2`), and `azure-openai`
+> (`text-embedding-3-small` at 768 dimensions). The last one is the only one
+> that sends document text off the machine —
+> [ADR-0012](docs/adr/0012-azure-openai-embeddings.md).
+>
 > No multi-agent orchestration yet — see
 > [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for what each
 > phase delivers and in what order.
