@@ -67,8 +67,13 @@ class RetrievalOutcome:
     #: What the user typed, when it differs from :attr:`query`.
     original_query: str | None = None
     attempts: int = 1
-    #: ``hybrid-rrf``, ``vector``, or ``hybrid-rrf+llm`` when reranked.
+    #: ``hybrid-rrf``, ``vector``, or ``hybrid-rrf+llm`` when reranked, with
+    #: ``+lexical`` appended when routing weighted an arm.
     strategy: str = "vector"
+    #: How the question was classified, when routing ran. ``None`` means
+    #: routing was disabled, so no class was ever decided -- which is not
+    #: the same as having decided "conceptual".
+    query_class: str | None = None
 
     @property
     def reformulated(self) -> bool:

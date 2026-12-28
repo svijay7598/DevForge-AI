@@ -14,6 +14,18 @@ export type MessageRole = "user" | "assistant";
  */
 export type RagAnswerStatus = "answered" | "insufficient_evidence" | "failed";
 
+/**
+ * Three verdicts, and the asymmetry between them is the design.
+ *
+ * A wrong `unsupported` on a correct answer costs more than a missing one,
+ * because a reader who sees one false alarm stops believing the rest. The
+ * backend therefore reaches for `unchecked` whenever it is unsure.
+ */
+export type CitationSupport = "supported" | "unsupported" | "unchecked";
+
+/** How a question was matched. `null` when routing was switched off. */
+export type QueryClass = "lexical" | "conceptual";
+
 export type IndexingStatus =
   "pending" | "chunking" | "embedding" | "indexed" | "failed";
 
@@ -38,6 +50,16 @@ export interface Citation {
   readonly distance: number | null;
   /** Comma-separated arms that found this passage: `vector`, `keyword`, `fuzzy`. */
   readonly retrieval_sources: string | null;
+  /**
+   * Whether the passage actually says what the sentence citing it says.
+   *
+   * `null` means nothing looked — every citation recorded before this
+   * existed, and every answer that cited nothing. That is deliberately not
+   * the same as `unchecked`, which means something looked and could not
+   * tell, and the two are rendered differently.
+   */
+  readonly support: CitationSupport | null;
+  readonly support_detail: string | null;
 }
 
 export interface RagMessage {
@@ -59,6 +81,8 @@ export interface RagMessage {
   readonly retrieval_strategy: string | null;
   /** Why retrieval was graded as it was, phrased for a person to read. */
   readonly retrieval_grade_reason: string | null;
+  /** `lexical` when the question asked for exact characters. */
+  readonly query_class: QueryClass | null;
   readonly created_at: string;
   readonly citations: readonly Citation[];
 }
@@ -179,4 +203,15 @@ export function retrievalSourceLabels(citation: Citation): readonly string[] {
  */
 export function wasReformulated(message: RagMessage): boolean {
   return message.retrieval_attempts > 1 && message.retrieval_query !== null;
+}
+
+/**
+ * Whether a citation should carry a warning.
+ *
+ * Only an outright `unsupported` does. `unchecked` and `null` both mean
+ * "nobody established this either way", and decorating them would train the
+ * reader to ignore the badge that matters.
+ */
+export function citationIsContradicted(citation: Citation): boolean {
+  return citation.support === "unsupported";
 }

@@ -211,6 +211,34 @@ class Settings(BaseSettings):
     #: question would otherwise cost money and the suite would need
     #: credentials. Quality knob, not a correctness one.
     retrieval_llm_rerank: bool = False
+    #: Let the shape of a question decide which arm counts most. On by
+    #: default because it is free -- the classification is a regular
+    #: expression, not a model call. Turning it off restores Phase 5a's
+    #: uniform weighting exactly.
+    retrieval_routing_enabled: bool = True
+    #: How much more the keyword arm counts when a question asks for exact
+    #: characters (``REQ-010``, or a quoted phrase).
+    #:
+    #: Measured, not chosen. At 1.0 the arms tie exactly on "What does
+    #: REQ-010 say?" -- both candidates score 0.03227 -- and chunk UUID
+    #: decides the answer. At 1.5 the chunk that actually contains REQ-010
+    #: scores 0.04046 against 0.04020 and wins on merit. Any value above 1
+    #: breaks the tie; 1.5 does it without letting one arm overrule the
+    #: other two on questions the classifier gets wrong.
+    retrieval_lexical_arm_weight: float = 1.5
+    #: Check that a cited passage actually supports the sentence citing it.
+    #: Deterministic and free, so on by default.
+    citation_validation_enabled: bool = True
+    #: Ask a model whether the passage entails the claim. Off by default,
+    #: same reasoning as the reranker: a second call per answer, and the
+    #: suite would need credentials.
+    citation_llm_validation: bool = False
+    #: Fraction of a claim's content terms that must appear in its passage
+    #: before the claim counts as supported. Below this the verdict is
+    #: *unchecked*, never *unsupported* -- a wrong warning on a correct
+    #: answer costs more than a missing one, because a reader who sees one
+    #: false alarm stops believing the rest.
+    citation_support_min_overlap: float = 0.5
     #: Cosine distance above which a match is not worth citing. Distance, not
     #: similarity: 0 is identical, 2 is opposite.
     #: Override for the embedder's own distance cut-off. ``None`` means

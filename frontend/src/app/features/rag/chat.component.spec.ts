@@ -57,6 +57,7 @@ function answer(overrides: Partial<RagMessage> = {}): RagMessage {
     retrieval_attempts: 1,
     retrieval_strategy: "hybrid-rrf",
     retrieval_grade_reason: null,
+    query_class: "conceptual",
     created_at: "2026-01-01T00:00:00Z",
     citations: [
       {
@@ -69,6 +70,8 @@ function answer(overrides: Partial<RagMessage> = {}): RagMessage {
         snippet: "REQ-010 The refund window shall be thirty calendar days.",
         distance: 0.17,
         retrieval_sources: "vector,keyword",
+        support: "supported",
+        support_detail: null,
       },
     ],
     ...overrides,
@@ -193,6 +196,8 @@ describe("ChatComponent", () => {
             snippet: "A relevant passage.",
             distance: 0.3,
             retrieval_sources: "fuzzy",
+            support: "unchecked",
+            support_detail: null,
           },
         ],
       }),
@@ -299,6 +304,101 @@ describe("ChatComponent", () => {
     expect(element.textContent).toContain(
       "no passage matched the question's terms",
     );
+  });
+
+  it("warns when a passage does not back the claim citing it", async () => {
+    // The failure a reader cannot detect unaided: a confident sentence, a
+    // real citation, and a figure the passage never states.
+    auth.grant("rag:query");
+    await render();
+
+    const element = await ask("How long is the refund window?", {
+      conversation_id: "c1",
+      question: answer({ id: "m1", role: "user", citations: [] }),
+      answer: answer({
+        content: "The refund window is 14 calendar days. [1]",
+        citations: [
+          {
+            ordinal: 1,
+            document_id: "d1",
+            document_filename: "payments-srs.pdf",
+            page_start: 2,
+            page_end: 2,
+            pagination_fidelity: "exact",
+            snippet: "REQ-010 The refund window shall be thirty calendar days.",
+            distance: 0.17,
+            retrieval_sources: "vector",
+            support: "unsupported",
+            support_detail: "This passage does not contain 14.",
+          },
+        ],
+      }),
+      status: "answered",
+      grounded: true,
+      retrieved: 1,
+    });
+    httpMock
+      .expectOne((r) => r.url === "/api/v1/projects/p1/rag/conversations")
+      .flush({ items: [], total: 0, limit: 25, offset: 0 });
+
+    expect(element.textContent).toContain("not supported");
+    expect(element.textContent).toContain("does not contain 14");
+  });
+
+  it("does not decorate a citation nobody could check", async () => {
+    // "unchecked" is not an accusation. Flagging it would train the reader
+    // to ignore the flag that means something.
+    auth.grant("rag:query");
+    await render();
+
+    const element = await ask("Where is that defined?", {
+      conversation_id: "c1",
+      question: answer({ id: "m1", role: "user", citations: [] }),
+      answer: answer({
+        citations: [
+          {
+            ordinal: 1,
+            document_id: "d1",
+            document_filename: "brief.docx",
+            page_start: 3,
+            page_end: 3,
+            pagination_fidelity: "exact",
+            snippet: "A relevant passage.",
+            distance: 0.3,
+            retrieval_sources: "vector",
+            support: "unchecked",
+            support_detail: null,
+          },
+        ],
+      }),
+      status: "answered",
+      grounded: true,
+      retrieved: 1,
+    });
+    httpMock
+      .expectOne((r) => r.url === "/api/v1/projects/p1/rag/conversations")
+      .flush({ items: [], total: 0, limit: 25, offset: 0 });
+
+    expect(element.textContent).not.toContain("not supported");
+  });
+
+  it("leaves a supported citation unmarked", async () => {
+    auth.grant("rag:query");
+    await render();
+
+    const element = await ask("How long is the refund window?", {
+      conversation_id: "c1",
+      question: answer({ id: "m1", role: "user", citations: [] }),
+      answer: answer(),
+      status: "answered",
+      grounded: true,
+      retrieved: 1,
+    });
+    httpMock
+      .expectOne((r) => r.url === "/api/v1/projects/p1/rag/conversations")
+      .flush({ items: [], total: 0, limit: 25, offset: 0 });
+
+    expect(element.textContent).not.toContain("not supported");
   });
 
   it("labels an answer that cited nothing", async () => {

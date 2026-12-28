@@ -274,6 +274,25 @@ class RagAnswerStatus(StrEnum):
     FAILED = "failed"
 
 
+class CitationSupport(StrEnum):
+    """Whether a cited passage actually says what the claim citing it says.
+
+    ``UNCHECKED`` is not a failure mode, it is the honest default, and it
+    covers two ordinary situations: a claim with nothing comparable in it,
+    and an answer that cited nothing at all -- where every retrieved passage
+    is recorded so a reader can check the answer, which is explicitly *not*
+    a claim that any of them supports it.
+
+    The asymmetry is deliberate. A wrong ``UNSUPPORTED`` on a correct answer
+    costs more than a missing one, because a reader who sees one false alarm
+    stops believing the rest of them.
+    """
+
+    SUPPORTED = "supported"
+    UNSUPPORTED = "unsupported"
+    UNCHECKED = "unchecked"
+
+
 class MessageRole(StrEnum):
     USER = "user"
     ASSISTANT = "assistant"

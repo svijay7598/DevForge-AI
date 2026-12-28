@@ -322,7 +322,8 @@ answer.
   say?"*, the keyword arm ranks the right chunk first and the vector arm
   ranks it third; both candidates score `1/61 + 1/63` exactly and the tie
   breaks on chunk UUID. Both are cited, so no evidence is lost, but which one
-  a model reads first is luck. Weighting arms by query shape is routing.
+  a model reads first is luck. Weighting arms by query shape is routing. **Closed
+  in Phase 5b** — measured below.
 - **`ListQueueBroker` still has no acknowledgement**, so a worker death can
   still strand a document at `pending`, and nothing alerts on
   `stalled_documents`. Phase 5 improved retrieval; it did not touch that.
@@ -350,17 +351,78 @@ A second organisation retrieved **zero** from full text, from trigram, and
 from the vocabulary scan reformulation reads — the stated risk of this phase,
 discharged on all three new SQL paths.
 
-## Phase 5b — query routing and citation validation
+## Phase 5b — query routing and citation validation · delivered
 
-Query understanding and classification, retrieval routing (including arm
-weighting, which is what resolves the fusion tie above), citation validation,
-streaming.
+Deterministic query classification, retrieval routing by arm weighting, and
+citation support validation with an opt-in model check.
 
-**Watch:** retrieved content is untrusted data and must never be able to
-override system instructions or tool permissions. Phase 5a added a second
-place a model reads untrusted passages — the opt-in reranker — which reuses
-the answering prompt's containment and cannot introduce a passage that
-retrieval did not return.
+Everything on the default path stays deterministic. No model call was added:
+`citation_llm_validation` is false by default, so CI and a fresh clone still
+run with zero credentials, and classification is pure string shape with no
+provider involved at all.
+
+- [ADR-0013](adr/0013-rank-fusion-over-hybrid-retrieval-arms.md) — amended
+  with the fusion tie's resolution and the measurement behind the weight.
+- [ADR-0014](adr/0014-citation-support-is-checked.md) — why a citation is
+  now checked rather than assumed, and why the check abstains.
+
+### The tie, closed
+
+Re-measured on the live stack, Azure embeddings, same corpus and question:
+
+| | REQ-010 chunk | the other candidate | outcome |
+|---|---|---|---|
+| Phase 5a, unweighted | 0.03227 | 0.03227 | tie, UUID decides — the wrong chunk won |
+| Phase 5b, keyword × 1.5 | **0.04046** | 0.04020 | the right chunk wins |
+
+The live answer now cites *"REQ-010 The refund window shall be thirty calendar
+days…"* **first**. Before this phase it led with the TLS requirement.
+
+A `conceptual` question passes no weights at all, so the unrouted path is
+byte-identical to Phase 5a — pinned by a test rather than asserted.
+
+### What the user sees
+
+A citation whose claim the passage does not support carries a warn chip and a
+one-line reason. A correct answer carries neither, which is the harder half:
+the check abstains into `unchecked` wherever it is unsure, because a false
+alarm on a correct answer costs more than a missed one.
+
+### What this phase does **not** include
+
+- **No streaming answers.** Still one response per question. It restructures
+  how a turn is persisted and shares nothing with this phase's work.
+- **No tool-using retrieval.**
+- **No pricing.** Phase 10's registry owns cost.
+
+### Known, measured, carried forward
+
+- **Term overlap cannot tell a claim from its negation.** *"shall be queued
+  for manual review"* and *"shall **not** be queued for manual review"* share
+  every content term. The opt-in model validator exists for that class and is
+  off by default, so the default configuration does not catch it.
+- **The validation corpus is small** — four chunks, two answers, fifteen
+  pairs. Enough to show the number gate catching the 0.500 boundary case it
+  was built for; not enough to tune a threshold finely.
+- **`ListQueueBroker` still has no acknowledgement**, so a worker death can
+  still strand a document at `pending`, and nothing alerts on
+  `stalled_documents`. Unchanged since Phase 3.
+
+### Verified
+
+617 backend tests, 95.18% coverage (gate 70%) · 142 frontend tests · ruff,
+ruff-format, mypy, eslint clean · **10/10 import contracts kept** (C10,
+citation validation is a leaf, added this phase) · `0006` up/down/up round
+trip with `alembic check` reporting no drift · gitleaks clean across
+`backend/app`, `backend/tests`, `backend/migrations`, `frontend/src` and
+`docs`.
+
+Driven in a headless browser against the rebuilt stack, ten assertions
+with **zero console errors and zero failed requests**. Read back from the
+database, the REQ-010 turn carries `query_class = lexical` and
+`retrieval_strategy = hybrid-rrf+lexical`, and both of its citations are
+recorded `supported` with no warn chip — the absence of a false alarm on a
+correct answer being the result, not the non-result.
 
 ## Phase 6 — requirement intelligence
 

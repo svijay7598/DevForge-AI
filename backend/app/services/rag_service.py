@@ -59,7 +59,14 @@ from app.repositories.rag_repository import (
     RagConversationRepository,
     RagMessageRepository,
 )
-from app.schemas.generation import AnswerGenerator, GeneratedAnswer, Passage, Turn
+from app.schemas.generation import (
+    AnswerGenerator,
+    CitationValidator,
+    GeneratedAnswer,
+    Passage,
+    SupportVerdict,
+    Turn,
+)
 from app.services.authorization import AuthContext
 from app.vectorstore.pgvector import (
     EmbeddingSpaceMismatchError,
@@ -110,6 +117,7 @@ class RagService:
         embedder: Embedder,
         generator: AnswerGenerator,
         retriever: Retriever,
+        validator: CitationValidator | None = None,
         settings: Settings | None = None,
     ) -> None:
         self.session = session
@@ -121,6 +129,10 @@ class RagService:
         #: found. It is also what keeps the optional LLM reranker out of this
         #: module's import graph.
         self.retriever = retriever
+        #: Optional for the same reason the reranker is: a deployment that
+        #: turns citation checking off must still answer questions, and the
+        #: service must not care which implementation does the checking.
+        self.validator = validator
         self.settings = settings or get_settings()
 
         self.conversations = RagConversationRepository(session, context.organization_id)
@@ -264,7 +276,8 @@ class RagService:
         self._record_retrieval(answer_row, outcome)
         await self.session.flush()
 
-        citations = self._record_citations(answer_row, generated, retrieved, question)
+        verdicts = await self._validate(generated, passages)
+        citations = self._record_citations(answer_row, generated, retrieved, question, verdicts)
         self._record_usage(project_id=project_id, conversation=conversation, generated=generated)
         await self.session.flush()
 
@@ -330,6 +343,29 @@ class RagService:
         message.retrieval_attempts = outcome.attempts
         message.retrieval_strategy = outcome.strategy
         message.retrieval_grade_reason = outcome.reason
+        message.query_class = outcome.query_class
+
+    async def _validate(
+        self, generated: GeneratedAnswer, passages: list[Passage]
+    ) -> dict[int, SupportVerdict]:
+        """Judge the answer's claims against the passages they cite.
+
+        Never allowed to break the turn. A citation check is a quality
+        improvement, and losing an answer the model already produced -- and
+        that the user is waiting for -- because the check failed would be a
+        far worse outcome than not checking.
+        """
+        if self.validator is None or not generated.cited_ordinals:
+            return {}
+        try:
+            return await self.validator.validate(
+                answer=generated.text,
+                passages=passages,
+                cited_ordinals=generated.cited_ordinals,
+            )
+        except Exception as exc:  # noqa: BLE001 - deliberate: see docstring
+            logger.warning("citation_validation_error", error=str(exc))
+            return {}
 
     def _record_citations(
         self,
@@ -337,6 +373,7 @@ class RagService:
         generated: GeneratedAnswer,
         retrieved: Sequence[RetrievedChunk],
         question: str,
+        verdicts: dict[int, SupportVerdict] | None = None,
     ) -> list[RagCitation]:
         """Persist what the answer was built from.
 
@@ -351,9 +388,11 @@ class RagService:
             return []
 
         ordinals = generated.cited_ordinals or tuple(range(1, len(retrieved) + 1))
+        checked = verdicts or {}
         rows: list[RagCitation] = []
         for position, ordinal in enumerate(ordinals, start=1):
             chunk = retrieved[ordinal - 1]
+            verdict = checked.get(ordinal)
             row = RagCitation(
                 organization_id=self.context.organization_id,
                 message_id=message.id,
@@ -370,6 +409,10 @@ class RagService:
                 # None for a lexical-only hit. See RagCitation.distance.
                 distance=chunk.distance,
                 retrieval_sources=",".join(chunk.sources) or None,
+                # Left NULL when nothing looked. That is not the same as
+                # having looked and been unable to tell, and the UI says so.
+                support=verdict.support.value if verdict else None,
+                support_detail=verdict.detail if verdict else None,
             )
             self.citations.add(row)
             rows.append(row)

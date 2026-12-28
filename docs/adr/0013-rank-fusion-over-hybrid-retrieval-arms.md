@@ -1,6 +1,8 @@
 # ADR-0013 — Rank fusion over three retrieval arms
 
-**Status:** Accepted · Phase 5a
+**Status:** Accepted, amended · Phase 5a; the fusion tie below was closed
+in Phase 5b, see [ADR-0014](0014-citation-support-is-checked.md) for the
+validation half of that phase
 
 ## Context
 
@@ -91,6 +93,33 @@ vector arm ranks it third, giving both candidates `1/61 + 1/63` — an exact
 tie, broken by chunk UUID. Both land in the cited set, so no evidence is
 lost, but which one a model reads first is luck. Weighting the arms by query
 shape is retrieval *routing*, which is Phase 5b.
+
+> **Closed in Phase 5b.** `classify_query` labels a question `lexical` when
+> it carries an identifier-shaped token or a quoted phrase, and the keyword
+> arm is then weighted `1.5`. Re-measured on the live stack against the same
+> corpus and the same question, with the Azure embeddings that produce the
+> disagreement:
+>
+> | | REQ-010 chunk | the other candidate | outcome |
+> |---|---|---|---|
+> | unweighted | 0.03227 | 0.03227 | tie, UUID decides — the wrong chunk won |
+> | keyword × 1.5 | **0.04046** | 0.04020 | the right chunk wins |
+>
+> The weight is the smallest measured value that separates them; `2.0`
+> separates them further (0.04866 against 0.04814) and was not chosen,
+> because a larger weight buys no additional correctness here and costs more
+> of the vector arm's say on questions that are only *partly* lexical.
+> A `conceptual` question passes no weights at all, so the default path is
+> byte-identical to this ADR's behaviour — pinned by a test.
+>
+> This tie is **embedding-specific**, and that matters for how it is tested.
+> It needs a vector arm that disagrees with the keyword arm; under the
+> offline `hashed-bow-v1` embedder the suite runs by default, the vector arm
+> already ranks the REQ-010 chunk first, both arms agree, and weighting
+> changes scores without changing order. The mechanism is therefore pinned
+> in unit tests, where the disagreement is constructed exactly, and the
+> integration test for this question is a regression guard that passes
+> either way rather than a proof of the fix.
 
 **A lexical hit has no distance, and says so.** `RetrievedChunk.distance` is
 nullable now. A `ts_rank` is not a cosine distance and must not be rendered

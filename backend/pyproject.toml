@@ -249,6 +249,25 @@ forbidden_modules = [
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
+# Validation judges an answer that already exists. It reads untrusted
+# document text -- the optional model validator feeds passages to a model --
+# and it decides whether a citation is trustworthy, which makes it the worst
+# place in the system for a write to hide. It may use app.llm, like C8 and
+# C9, and nothing that can reach the request or the database.
+name = "C10: Citation validation is a leaf"
+type = "forbidden"
+source_modules = ["app.rag.validation"]
+forbidden_modules = [
+    "app.api",
+    "app.services",
+    "app.repositories",
+    "app.database",
+    "app.storage",
+    "app.orchestrator",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
 # Retrieval reads the corpus and ranks it. Like generation, it sees untrusted
 # document text -- the optional reranker feeds that text to a model -- so it
 # must not be able to write anything or reach back into the request. It may

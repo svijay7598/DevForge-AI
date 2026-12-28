@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.enums import (
     ChunkStatus,
+    CitationSupport,
     MessageRole,
     PaginationFidelity,
     RagAnswerStatus,
@@ -51,6 +52,11 @@ class CitationResponse(BaseModel):
     #: between two methods that fail differently is itself evidence, so it is
     #: worth showing rather than collapsing into a single relevance number.
     retrieval_sources: str | None = None
+    #: ``supported`` / ``unsupported`` / ``unchecked``, or ``None`` when
+    #: nothing looked -- which every citation written before Phase 5b is,
+    #: and which is a different statement from "could not tell".
+    support: CitationSupport | None = None
+    support_detail: str | None = None
 
     @property
     def page_label(self) -> str:
@@ -79,6 +85,10 @@ class MessageResponse(BaseModel):
     #: 1 for the ordinary single-pass case; 2 when a reformulated retry ran.
     retrieval_attempts: int = 1
     retrieval_strategy: str | None = None
+    #: ``lexical`` when the question asked for exact characters and the
+    #: keyword arm was weighted up for it, ``conceptual`` otherwise, and
+    #: ``None`` when routing was switched off so no class was ever decided.
+    query_class: str | None = None
     #: Why retrieval was judged as it was, in words meant for a person. A
     #: bare "insufficient evidence" gives a user nothing to act on.
     retrieval_grade_reason: str | None = None

@@ -29,11 +29,13 @@ from app.rag.retrieval.grading import HeuristicGrader
 from app.rag.retrieval.llm_rerank import LlmReranker
 from app.rag.retrieval.pipeline import HybridRetriever
 from app.rag.retrieval.reformulate import CorpusReformulator
+from app.rag.validation.llm_validate import LlmValidator
+from app.rag.validation.overlap import OverlapValidator
 from app.repositories.identity_repository import (
     OrganizationMemberRepository,
     UserRepository,
 )
-from app.schemas.generation import AnswerGenerator
+from app.schemas.generation import AnswerGenerator, CitationValidator
 from app.services.authorization import AuthContext
 from app.storage.base import DocumentStorage
 from app.storage.factory import get_document_storage
@@ -226,5 +228,27 @@ def get_retriever(
     )
 
 
+def get_citation_validator(settings: SettingsDep) -> CitationValidator | None:
+    """Assemble the citation checker, if one is wanted.
+
+    Returns ``None`` when checking is switched off, rather than a validator
+    that always abstains. The service then skips the step entirely instead
+    of writing an ``unchecked`` verdict on every citation, which would be a
+    claim that something looked and could not tell.
+
+    The model-assisted validator *wraps* the deterministic one rather than
+    replacing it. That is what keeps a hostile passage from arguing away a
+    missing figure: the arithmetic runs first and the model is only asked
+    about what the arithmetic could not settle.
+    """
+    if not settings.citation_validation_enabled:
+        return None
+    overlap = OverlapValidator(settings=settings)
+    if settings.citation_llm_validation:
+        return LlmValidator(overlap, settings=settings)
+    return overlap
+
+
 RetrieverDep = Annotated[Retriever, Depends(get_retriever)]
 AnswerGeneratorDep = Annotated[AnswerGenerator, Depends(get_answer_generator)]
+CitationValidatorDep = Annotated[CitationValidator | None, Depends(get_citation_validator)]

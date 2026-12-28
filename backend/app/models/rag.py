@@ -223,6 +223,11 @@ class RagMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     retrieval_strategy: Mapped[str | None] = mapped_column(String(40), nullable=True)
     #: Why retrieval was judged insufficient, when it was. Null on success.
     retrieval_grade_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: How the question was classified for routing: ``lexical`` when it
+    #: asked for exact characters, ``conceptual`` otherwise. NULL means
+    #: routing was off, so no class was ever decided -- which is not the
+    #: same as having decided "conceptual".
+    query_class: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
     conversation: Mapped[RagConversation] = relationship(back_populates="messages")
     citations: Mapped[list[RagCitation]] = relationship(
@@ -292,6 +297,16 @@ class RagCitation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     #: Which arms found this chunk, e.g. ``vector`` or ``vector,keyword``.
     #: Agreement between arms is itself evidence, so it is worth showing.
     retrieval_sources: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    #: Whether the passage actually supports the sentence citing it:
+    #: ``supported``, ``unsupported`` or ``unchecked``.
+    #:
+    #: Nullable, and NULL is not the same as ``unchecked``. Every citation
+    #: written before this column existed has no verdict because nothing
+    #: looked, which is a different statement from "we looked and could not
+    #: tell" -- and the UI renders them differently.
+    support: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    #: Why, in words, when the verdict is anything but supported.
+    support_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     message: Mapped[RagMessage] = relationship(back_populates="citations")
 

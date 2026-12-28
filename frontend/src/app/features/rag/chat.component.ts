@@ -21,6 +21,7 @@ import {
   RagMessage,
   pageLabel,
   pageQualifier,
+  citationIsContradicted,
   retrievalSourceLabels,
   wasReformulated,
 } from "@models/rag.models";
@@ -197,7 +198,17 @@ import { RAG_STYLES } from "./rag.styles";
                               source
                             }}</span>
                           }
+                          @if (isContradicted(citation)) {
+                            <span class="chip" data-tone="warn"
+                              >not supported</span
+                            >
+                          }
                         </div>
+                        @if (citation.support_detail) {
+                          <p class="support-detail">
+                            {{ citation.support_detail }}
+                          </p>
+                        }
                         <p class="snippet">{{ citation.snippet }}</p>
                       </div>
                     }
@@ -309,6 +320,17 @@ export class ChatComponent {
    */
   protected sourceLabels(citation: Citation): readonly string[] {
     return retrievalSourceLabels(citation);
+  }
+
+  /**
+   * Whether to warn that a passage does not back the claim citing it.
+   *
+   * Only an outright contradiction is marked. An unchecked citation looks
+   * exactly like an ordinary one, because flagging "we could not tell"
+   * would train the reader to ignore the flag that means something.
+   */
+  protected isContradicted(citation: Citation): boolean {
+    return citationIsContradicted(citation);
   }
 
   /**

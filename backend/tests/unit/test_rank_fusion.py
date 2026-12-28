@@ -141,3 +141,75 @@ def test_a_nonsense_k_is_refused_rather_than_dividing_by_zero() -> None:
 
 def test_fusing_nothing_yields_nothing() -> None:
     assert reciprocal_rank_fusion({"vector": [], "keyword": []}) == []
+
+
+class TestWeighting:
+    """Arm weights, which exist to resolve ties that equal weights create."""
+
+    def test_no_weights_and_unit_weights_rank_identically(self) -> None:
+        """The conceptual path must provably not move.
+
+        Routing is on by default, so every ordinary question now flows
+        through the weighted code path. If that path were not exactly
+        equivalent at 1.0, Phase 5a's behaviour would have changed silently
+        for every question that is not an identifier lookup.
+        """
+        arms = {"vector": [chunk(1), chunk(2), chunk(3)], "keyword": [chunk(3), chunk(1)]}
+
+        plain = reciprocal_rank_fusion(arms)
+        explicit = reciprocal_rank_fusion(arms, weights={"vector": 1.0, "keyword": 1.0})
+        empty = reciprocal_rank_fusion(arms, weights={})
+
+        for other in (explicit, empty):
+            assert [c.chunk.chunk_id for c in other] == [c.chunk.chunk_id for c in plain]
+            assert [c.fused_score for c in other] == [c.fused_score for c in plain]
+
+    def test_a_weight_breaks_the_tie_that_equal_weights_produce(self) -> None:
+        """The measured defect from ADR-0013, in miniature.
+
+        Two arms disagree symmetrically: each ranks a different chunk first
+        and the other third. Unweighted that is an exact tie decided by
+        chunk UUID; weighting the keyword arm decides it on evidence.
+        """
+        vector = [chunk(3), chunk(4), chunk(1)]
+        keyword = [chunk(1), chunk(2), chunk(3)]
+
+        tied = reciprocal_rank_fusion({"vector": vector, "keyword": keyword})
+        assert tied[0].fused_score == tied[1].fused_score, "expected a genuine tie"
+
+        routed = reciprocal_rank_fusion(
+            {"vector": vector, "keyword": keyword}, weights={"keyword": 1.5}
+        )
+        assert routed[0].chunk.chunk_id == uuid.UUID(int=1)
+        assert routed[0].fused_score > routed[1].fused_score
+
+    def test_an_unnamed_arm_keeps_its_full_say(self) -> None:
+        """Weighting one arm up must not quietly weight the others down."""
+        arms = {"vector": [chunk(1)], "keyword": [chunk(2)]}
+
+        plain = reciprocal_rank_fusion(arms)
+        routed = reciprocal_rank_fusion(arms, weights={"keyword": 2.0})
+
+        by_id = {c.chunk.chunk_id: c.fused_score for c in routed}
+        base = {c.chunk.chunk_id: c.fused_score for c in plain}
+        assert by_id[uuid.UUID(int=1)] == base[uuid.UUID(int=1)]
+        assert by_id[uuid.UUID(int=2)] == pytest.approx(2 * base[uuid.UUID(int=2)])
+
+    def test_a_zero_weight_silences_an_arm_without_dropping_its_chunks(self) -> None:
+        """A silenced arm still contributes its candidates, just no score.
+
+        That matters: zero is the honest way to say "ignore this arm's
+        opinion", not "pretend it found nothing".
+        """
+        routed = reciprocal_rank_fusion(
+            {"vector": [chunk(1)], "keyword": [chunk(2)]}, weights={"keyword": 0.0}
+        )
+
+        assert {c.chunk.chunk_id for c in routed} == {uuid.UUID(int=1), uuid.UUID(int=2)}
+        assert routed[0].chunk.chunk_id == uuid.UUID(int=1)
+
+    def test_a_negative_weight_is_refused(self) -> None:
+        """It would mean "ranked highly by this arm counts against you",
+        which would invert a result set rather than reweight it."""
+        with pytest.raises(ValueError, match="negative"):
+            reciprocal_rank_fusion({"vector": [chunk(1)]}, weights={"vector": -1.0})

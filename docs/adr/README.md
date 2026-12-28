@@ -17,4 +17,5 @@ decision, consequences — including the bad ones.
 | [0010](0010-offline-embedding-backend.md) | Two embedding backends, with the offline one as the default | Accepted, amended |
 | [0011](0011-character-chunking-with-page-spans.md) | Character windows that remember which pages they crossed | Accepted |
 | [0012](0012-azure-openai-embeddings.md) | Azure OpenAI as a third embedding backend | Accepted |
-| [0013](0013-rank-fusion-over-hybrid-retrieval-arms.md) | Rank fusion over three retrieval arms | Accepted |
+| [0013](0013-rank-fusion-over-hybrid-retrieval-arms.md) | Rank fusion over three retrieval arms | Accepted, amended |
+| [0014](0014-citation-support-is-checked.md) | A citation is checked, not assumed | Accepted |

@@ -43,6 +43,10 @@ export const RAG_STYLES = `
     color: var(--text-3); font-size: 0.7rem; padding: 0.02rem 0.4rem;
   }
 
+  .citation .support-detail {
+    margin: 0.3rem 0 0; font-size: 0.76rem; color: var(--warn, #b8860b);
+  }
+
   .reformulated, .refusal-reason {
     margin: 0.3rem 0 0; font-size: 0.78rem; color: var(--text-2);
   }

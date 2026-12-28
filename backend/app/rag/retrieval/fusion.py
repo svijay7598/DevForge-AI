@@ -28,6 +28,13 @@ agreeing anyway is evidence.
 ``k`` damps the advantage of the very top positions; 60 is the constant from
 the original paper and is exposed as a setting for tuning, not because a
 better value is known for this corpus.
+
+**Weights.** An arm can be given more say for a question whose shape suits
+it -- full text for ``REQ-010`` -- by scaling that arm's contribution before
+it is summed. This is the one lever that resolves a tie, because a tie is
+precisely what equal weights produce when two arms disagree symmetrically.
+Weighting is applied per *question*, never globally: see
+:mod:`app.rag.retrieval.classify` for what decides it.
 """
 
 from __future__ import annotations
@@ -44,6 +51,7 @@ def reciprocal_rank_fusion(
     *,
     k: int = 60,
     limit: int | None = None,
+    weights: Mapping[str, float] | None = None,
 ) -> list[FusedCandidate]:
     """Fuse ranked lists into one, best first.
 
@@ -51,13 +59,25 @@ def reciprocal_rank_fusion(
     arm's results *in its own rank order*. The order is the input; the
     scores on the chunks are ignored by design.
 
+    ``weights`` scales individual arms, defaulting to 1.0 for any arm not
+    named. Passing nothing, or all 1.0s, produces exactly the unweighted
+    ranking -- asserted by a test, because the conceptual path must provably
+    not move when routing is added.
+
     Ties are broken by the number of arms that found the chunk, then by its
     best rank in any arm. Without that, equal fused scores would order by
     whatever the dict happened to yield, and the same question would answer
-    differently between runs.
+    differently between runs. A weight is what *prevents* a tie reaching
+    that fallback; the fallback stays because it cannot be relied on to.
     """
     if k < 1:
         raise ValueError("Fusion constant k must be at least 1.")
+    scale = weights or {}
+    if any(weight < 0 for weight in scale.values()):
+        # A negative weight would mean "being ranked highly by this arm is
+        # evidence against the chunk", which no caller can sensibly want and
+        # which would silently invert a result set.
+        raise ValueError("Arm weights must not be negative.")
 
     merged: dict[object, FusedCandidate] = {}
     for arm, chunks in arms.items():
@@ -79,7 +99,9 @@ def reciprocal_rank_fusion(
             candidate.ranks[arm] = rank
 
     for candidate in merged.values():
-        candidate.fused_score = sum(1.0 / (k + rank) for rank in candidate.ranks.values())
+        candidate.fused_score = sum(
+            scale.get(arm, 1.0) / (k + rank) for arm, rank in candidate.ranks.items()
+        )
 
     ordered = sorted(
         merged.values(),

@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
-from app.models.enums import MessageRole, RagAnswerStatus
+from app.models.enums import CitationSupport, MessageRole, RagAnswerStatus
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,3 +97,34 @@ class AnswerGenerator(Protocol):
         history: list[Turn],
         project_preferences: dict[str, object] | None = None,
     ) -> GeneratedAnswer: ...
+
+
+@dataclass(frozen=True, slots=True)
+class SupportVerdict:
+    """Whether one citation's passage supports the claim that cites it."""
+
+    support: CitationSupport
+    #: Why, in words meant for a person. Shown next to the citation when the
+    #: verdict is anything other than supported, because "unsupported" with
+    #: no explanation is the same complaint Phase 4's bare "insufficient
+    #: evidence" earned.
+    detail: str | None = None
+
+
+@runtime_checkable
+class CitationValidator(Protocol):
+    """Checks an answer's claims against the passages they cite.
+
+    Returns a verdict per passage ordinal. A validator must return a verdict
+    for every ordinal it was given and must never raise: a citation whose
+    support could not be established is ``UNCHECKED``, which is information,
+    where an exception would lose the whole answer over a quality check.
+    """
+
+    async def validate(
+        self,
+        *,
+        answer: str,
+        passages: list[Passage],
+        cited_ordinals: tuple[int, ...],
+    ) -> dict[int, SupportVerdict]: ...

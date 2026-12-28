@@ -19,6 +19,7 @@ from sqlalchemy import and_, func, not_, select
 from app.api.deps import (
     AnswerGeneratorDep,
     AuthContextDep,
+    CitationValidatorDep,
     CorrelationIdDep,
     EmbedderDep,
     RetrieverDep,
@@ -58,8 +59,16 @@ def _service(
     embedder: EmbedderDep,
     generator: AnswerGeneratorDep,
     retriever: RetrieverDep,
+    validator: CitationValidatorDep,
 ) -> RagService:
-    return RagService(session, context, embedder=embedder, generator=generator, retriever=retriever)
+    return RagService(
+        session,
+        context,
+        embedder=embedder,
+        generator=generator,
+        retriever=retriever,
+        validator=validator,
+    )
 
 
 @router.post("/ask", response_model=AskResponse, summary="Ask a question")
@@ -71,9 +80,10 @@ async def ask(
     embedder: EmbedderDep,
     generator: AnswerGeneratorDep,
     retriever: RetrieverDep,
+    validator: CitationValidatorDep,
     correlation_id: CorrelationIdDep,
 ) -> AskResponse:
-    service = _service(session, context, embedder, generator, retriever)
+    service = _service(session, context, embedder, generator, retriever, validator)
     result = await service.ask(
         project_id=project_id,
         question=payload.question,
@@ -116,10 +126,11 @@ async def list_conversations(
     embedder: EmbedderDep,
     generator: AnswerGeneratorDep,
     retriever: RetrieverDep,
+    validator: CitationValidatorDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> ConversationListResponse:
-    service = _service(session, context, embedder, generator, retriever)
+    service = _service(session, context, embedder, generator, retriever, validator)
     items, total = await service.list_conversations(
         project_id=project_id, limit=limit, offset=offset
     )
@@ -139,13 +150,14 @@ async def index_status(
     embedder: EmbedderDep,
     generator: AnswerGeneratorDep,
     retriever: RetrieverDep,
+    validator: CitationValidatorDep,
 ) -> ProjectIndexStatus:
     """Whether this project can be asked anything, and with what.
 
     Exists so the chat page can say "no indexed content yet" instead of
     letting a user type a question into a void and receive a refusal.
     """
-    service = _service(session, context, embedder, generator, retriever)
+    service = _service(session, context, embedder, generator, retriever, validator)
     chunk_count = await service.corpus_size(project_id)
 
     # Counted in SQL rather than by loading the rows: a project's document
@@ -200,8 +212,9 @@ async def get_conversation(
     embedder: EmbedderDep,
     generator: AnswerGeneratorDep,
     retriever: RetrieverDep,
+    validator: CitationValidatorDep,
 ) -> ConversationResponse:
-    service = _service(session, context, embedder, generator, retriever)
+    service = _service(session, context, embedder, generator, retriever, validator)
     conversation = await service.get_conversation(conversation_id)
 
     response = ConversationResponse.model_validate(conversation)
@@ -223,9 +236,10 @@ async def delete_conversation(
     embedder: EmbedderDep,
     generator: AnswerGeneratorDep,
     retriever: RetrieverDep,
+    validator: CitationValidatorDep,
     correlation_id: CorrelationIdDep,
 ) -> None:
-    service = _service(session, context, embedder, generator, retriever)
+    service = _service(session, context, embedder, generator, retriever, validator)
     await service.delete_conversation(conversation_id, correlation_id=correlation_id)
     await session.commit()
 
@@ -262,6 +276,7 @@ def _message(message: RagMessage, citations: Sequence[RagCitation] = ()) -> Mess
         retrieval_attempts=message.retrieval_attempts,
         retrieval_strategy=message.retrieval_strategy,
         retrieval_grade_reason=message.retrieval_grade_reason,
+        query_class=message.query_class,
         created_at=message.created_at,
         citations=[
             CitationResponse.model_validate(citation)

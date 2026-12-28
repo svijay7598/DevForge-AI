@@ -444,3 +444,74 @@ class TestOutcome:
         outcome = await pipeline.retrieve(project_id=PROJECT, question="refund window", top_k=2)
 
         assert len(outcome.chunks) == 2
+
+
+class TestRouting:
+    async def test_an_identifier_question_is_classified_and_named(self) -> None:
+        pipeline, _ = build(vector_hits={"What does REQ-010 say?": [chunk(1)]})
+
+        outcome = await pipeline.retrieve(project_id=PROJECT, question="What does REQ-010 say?")
+
+        assert outcome.query_class == "lexical"
+        assert outcome.strategy == "hybrid-rrf+lexical"
+
+    async def test_an_ordinary_question_is_not_relabelled(self) -> None:
+        """A conceptual question ranks exactly as it did in Phase 5a, so
+        saying "+lexical" would imply something happened that did not."""
+        pipeline, _ = build(vector_hits={"refund window": [chunk(1)]})
+
+        outcome = await pipeline.retrieve(project_id=PROJECT, question="refund window")
+
+        assert outcome.query_class == "conceptual"
+        assert outcome.strategy == "hybrid-rrf"
+
+    async def test_disabling_routing_decides_no_class_at_all(self) -> None:
+        """None, not "conceptual". Never having classified is different
+        from having classified and found nothing special."""
+        pipeline, _ = build(
+            vector_hits={"What does REQ-010 say?": [chunk(1)]},
+            retrieval_routing_enabled=False,
+        )
+
+        outcome = await pipeline.retrieve(project_id=PROJECT, question="What does REQ-010 say?")
+
+        assert outcome.query_class is None
+        assert outcome.strategy == "hybrid-rrf"
+
+    async def test_the_keyword_arm_outranks_the_vector_arm_on_an_identifier(self) -> None:
+        """The ADR-0013 defect, end to end through the pipeline.
+
+        The arms disagree symmetrically: each ranks a different chunk first
+        and the other third. Unweighted that is an exact tie settled by
+        chunk UUID; routing settles it on evidence.
+        """
+        question = "What does REQ-010 say?"
+        lexical = FakeLexical(
+            fulltext={question: [chunk(1), chunk(2), chunk(3)]},
+        )
+        pipeline, _ = build(vector_hits={question: [chunk(3), chunk(4), chunk(1)]}, lexical=lexical)
+
+        outcome = await pipeline.retrieve(project_id=PROJECT, question=question)
+
+        assert outcome.chunks[0].chunk_index == 1
+
+    async def test_routing_survives_a_reformulated_retry(self) -> None:
+        """The class is decided from what the user typed and reused.
+
+        Re-classifying the rewrite would let a repair that drops the
+        identifier silently change how the second attempt is ranked.
+        """
+        pipeline, _ = build(
+            vector_hits={"REQ-010 wrdos": [], "REQ-010 words": [chunk(2)]},
+            grades={
+                "REQ-010 wrdos": RetrievalGrade.WEAK,
+                "REQ-010 words": RetrievalGrade.SUFFICIENT,
+            },
+            reformulator=ScriptedReformulator("REQ-010 words"),
+        )
+
+        outcome = await pipeline.retrieve(project_id=PROJECT, question="REQ-010 wrdos")
+
+        assert outcome.attempts == 2
+        assert outcome.query_class == "lexical"
+        assert outcome.strategy == "hybrid-rrf+lexical"

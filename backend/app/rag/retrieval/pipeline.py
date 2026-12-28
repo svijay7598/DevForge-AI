@@ -45,6 +45,7 @@ from app.rag.retrieval.base import (
     RetrievalGrader,
     RetrievalOutcome,
 )
+from app.rag.retrieval.classify import QueryClass, arm_weights, classify_query
 from app.rag.retrieval.fusion import reciprocal_rank_fusion
 from app.vectorstore.lexical import PgLexicalStore
 from app.vectorstore.pgvector import (
@@ -96,8 +97,18 @@ class HybridRetriever:
         limit = top_k if top_k is not None else self.settings.retrieval_top_k
         attempts = max(1, self.settings.retrieval_max_attempts)
 
+        # Classified from the question the user typed, once, and reused for
+        # the reformulated attempt too. Re-classifying the rewrite would let
+        # a repair that drops an identifier silently change how the second
+        # attempt is ranked, which is not something the user asked for.
+        query_class = classify_query(question) if self.settings.retrieval_routing_enabled else None
+
         chunks = await self._search(
-            project_id=project_id, query=question, document_ids=document_ids, top_k=limit
+            project_id=project_id,
+            query=question,
+            document_ids=document_ids,
+            top_k=limit,
+            query_class=query_class,
         )
         graded = self.grader.grade(question=question, chunks=chunks)
 
@@ -111,6 +122,7 @@ class HybridRetriever:
                 document_ids=document_ids,
                 top_k=limit,
                 baseline=best,
+                query_class=query_class,
             )
             if retried is not None:
                 best, used_attempts = retried, 2
@@ -126,7 +138,8 @@ class HybridRetriever:
             query=query,
             original_query=question if query != question else None,
             attempts=used_attempts,
-            strategy=self._strategy(),
+            strategy=self._strategy(query_class),
+            query_class=query_class.value if query_class is not None else None,
         )
 
     # ------------------------------------------------------------- internals
@@ -139,6 +152,7 @@ class HybridRetriever:
         document_ids: Sequence[uuid.UUID] | None,
         top_k: int,
         baseline: tuple[list[RetrievedChunk], GradedRetrieval, str],
+        query_class: QueryClass | None,
     ) -> tuple[list[RetrievedChunk], GradedRetrieval, str] | None:
         """One reformulated attempt, kept only if it grades better."""
         if self.reformulator is None:
@@ -149,7 +163,11 @@ class HybridRetriever:
             return None
 
         chunks = await self._search(
-            project_id=project_id, query=rewritten, document_ids=document_ids, top_k=top_k
+            project_id=project_id,
+            query=rewritten,
+            document_ids=document_ids,
+            top_k=top_k,
+            query_class=query_class,
         )
         graded = self.grader.grade(question=rewritten, chunks=chunks)
 
@@ -172,6 +190,7 @@ class HybridRetriever:
         query: str,
         document_ids: Sequence[uuid.UUID] | None,
         top_k: int,
+        query_class: QueryClass | None = None,
     ) -> list[RetrievedChunk]:
         if not self.settings.retrieval_hybrid_enabled:
             return await self._vector(
@@ -205,6 +224,11 @@ class HybridRetriever:
             {"vector": vector, "keyword": keyword, "fuzzy": fuzzy},
             k=self.settings.retrieval_fusion_k,
             limit=top_k,
+            weights=(
+                arm_weights(query_class, lexical_weight=self.settings.retrieval_lexical_arm_weight)
+                if query_class is not None
+                else None
+            ),
         )
         return [candidate.chunk for candidate in fused]
 
@@ -253,7 +277,13 @@ class HybridRetriever:
             logger.warning("retrieval_arm_failed", arm=arm, error=str(exc))
             return []
 
-    def _strategy(self) -> str:
+    def _strategy(self, query_class: QueryClass | None = None) -> str:
         if not self.settings.retrieval_hybrid_enabled:
             return "vector"
-        return "hybrid-rrf+llm" if self.reranker is not None else "hybrid-rrf"
+        strategy = "hybrid-rrf+llm" if self.reranker is not None else "hybrid-rrf"
+        if query_class is QueryClass.LEXICAL:
+            # Named only when routing actually changed the weighting. A
+            # conceptual question ranks exactly as it did in Phase 5a, and
+            # labelling it would imply something happened that did not.
+            strategy += "+lexical"
+        return strategy

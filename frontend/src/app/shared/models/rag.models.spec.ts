@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   Citation,
   RagMessage,
+  citationIsContradicted,
   isAnswerable,
   pageLabel,
   pageQualifier,
@@ -21,6 +22,8 @@ function citation(overrides: Partial<Citation> = {}): Citation {
     snippet: "The refund window is thirty calendar days.",
     distance: 0.21,
     retrieval_sources: "vector",
+    support: "supported",
+    support_detail: null,
     ...overrides,
   };
 }
@@ -100,6 +103,7 @@ function message(overrides: Partial<RagMessage> = {}): RagMessage {
     retrieval_attempts: 1,
     retrieval_strategy: "hybrid-rrf",
     retrieval_grade_reason: null,
+    query_class: "conceptual",
     created_at: "2026-01-01T00:00:00Z",
     citations: [],
     ...overrides,
@@ -158,5 +162,31 @@ describe("wasReformulated", () => {
 
   it("is false for a message from before the field existed", () => {
     expect(wasReformulated(message({ retrieval_query: null }))).toBe(false);
+  });
+});
+
+describe("citationIsContradicted", () => {
+  it("warns only when a passage actually contradicts the claim", () => {
+    expect(citationIsContradicted(citation({ support: "unsupported" }))).toBe(
+      true,
+    );
+  });
+
+  it("stays quiet when the passage supports the claim", () => {
+    expect(citationIsContradicted(citation({ support: "supported" }))).toBe(
+      false,
+    );
+  });
+
+  it("stays quiet when nothing could be established", () => {
+    // Flagging "we could not tell" would train the reader to ignore the
+    // flag that means something.
+    expect(citationIsContradicted(citation({ support: "unchecked" }))).toBe(
+      false,
+    );
+  });
+
+  it("stays quiet for a citation recorded before checking existed", () => {
+    expect(citationIsContradicted(citation({ support: null }))).toBe(false);
   });
 });
