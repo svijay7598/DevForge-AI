@@ -249,6 +249,24 @@ forbidden_modules = [
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
+# Retrieval reads the corpus and ranks it. Like generation, it sees untrusted
+# document text -- the optional reranker feeds that text to a model -- so it
+# must not be able to write anything or reach back into the request. It may
+# use app.llm and app.vectorstore, which is how C8 treats answering.
+name = "C9: Retrieval is a leaf"
+type = "forbidden"
+source_modules = ["app.rag.retrieval"]
+forbidden_modules = [
+    "app.api",
+    "app.services",
+    "app.repositories",
+    "app.database",
+    "app.storage",
+    "app.orchestrator",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
 # Generation reads passages and returns text. It must never be able to
 # write anything: an answer path that can reach the database is an answer
 # path where a prompt injection has somewhere to go.

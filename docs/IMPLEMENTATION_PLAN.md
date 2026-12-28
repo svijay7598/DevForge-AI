@@ -286,14 +286,81 @@ through the UI — register, create a project, upload, wait for processing, ask,
 read the citation, ask something the documents do not answer — in eighteen
 assertions with **zero console errors**.
 
-## Phase 5 — agentic RAG
+## Phase 5a — retrieval quality · delivered
 
-Query understanding and classification, retrieval routing, hybrid search
-(vector + BM25/trigram), retrieval-quality grading, query reformulation,
-reranking, citation validation, insufficient-evidence detection.
+Hybrid search (vector + Postgres full text + trigram), Reciprocal Rank
+Fusion, retrieval-quality grading, corpus-derived query reformulation with a
+bounded retry, an opt-in LLM reranker, and insufficient-evidence detection
+that explains itself.
+
+Everything on the default path is deterministic. No model call was added:
+`retrieval_llm_rerank` is false by default, so CI and a fresh clone still run
+with zero credentials.
+
+- [ADR-0013](adr/0013-rank-fusion-over-hybrid-retrieval-arms.md) — why rank
+  fusion rather than weighted scores, and what it cost.
+
+### What the user sees
+
+The chat UI now says what retrieval did: each citation carries the arms that
+found it (`meaning`, `keyword`, `near-spelling`), a reformulated question
+shows the query that actually ran, and a refusal carries a reason instead of
+a bare "insufficient evidence" — the Phase 4 complaint this phase exists to
+answer.
+
+### What this phase does **not** include
+
+- **No query classification and no retrieval routing.** Phase 5b. This is
+  the gap behind the known tie below.
+- **No citation validation.** Verifying that a claim is actually supported by
+  the passage it cites is Phase 5b.
+- **No streaming answers.** Still one response per question.
+
+### Known, measured, carried forward
+
+- **Rank fusion ties on a symmetric disagreement.** Asked *"What does REQ-010
+  say?"*, the keyword arm ranks the right chunk first and the vector arm
+  ranks it third; both candidates score `1/61 + 1/63` exactly and the tie
+  breaks on chunk UUID. Both are cited, so no evidence is lost, but which one
+  a model reads first is luck. Weighting arms by query shape is routing.
+- **`ListQueueBroker` still has no acknowledgement**, so a worker death can
+  still strand a document at `pending`, and nothing alerts on
+  `stalled_documents`. Phase 5 improved retrieval; it did not touch that.
+
+### Verified
+
+542 backend tests, 95.07% coverage (gate 70%) · 135 frontend tests ·
+ruff, ruff-format, mypy, eslint clean · **9/9 import contracts kept** (C9,
+retrieval is a leaf, added this phase) · `0005` down/up round trip exercised
+with `alembic check` reporting no drift · gitleaks clean.
+
+Driven in a headless browser against the rebuilt stack: register, create a
+project, upload the payments SRS, wait for indexing, then ask. *"How long is
+the **refnud** window?"* — a misspelling full text cannot match at all — came
+back **"REQ-010 The refund window shall be thirty calendar days…"**, cited to
+`srs_payments.pdf` pp. 1-2, with that citation marked as found by all three
+arms at once. Nine assertions, **zero console errors, zero failed requests**.
+
+The three arms agreeing is also what graded the result sufficient on the
+first attempt, so reformulation never ran for it. That is the better outcome
+rather than a missing feature — the retry exists for when fusion is not
+enough, and it is covered by tests rather than by this walkthrough.
+
+A second organisation retrieved **zero** from full text, from trigram, and
+from the vocabulary scan reformulation reads — the stated risk of this phase,
+discharged on all three new SQL paths.
+
+## Phase 5b — query routing and citation validation
+
+Query understanding and classification, retrieval routing (including arm
+weighting, which is what resolves the fusion tie above), citation validation,
+streaming.
 
 **Watch:** retrieved content is untrusted data and must never be able to
-override system instructions or tool permissions.
+override system instructions or tool permissions. Phase 5a added a second
+place a model reads untrusted passages — the opt-in reranker — which reuses
+the answering prompt's containment and cannot introduce a passage that
+retrieval did not return.
 
 ## Phase 6 — requirement intelligence
 

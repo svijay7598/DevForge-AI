@@ -47,6 +47,10 @@ class CitationResponse(BaseModel):
     #: reviewer checking a citation deserves to see how close the match
     #: actually was rather than inferring it from the ordering.
     distance: float | None = None
+    #: Which arms found this passage, e.g. ``"vector,keyword"``. Agreement
+    #: between two methods that fail differently is itself evidence, so it is
+    #: worth showing rather than collapsing into a single relevance number.
+    retrieval_sources: str | None = None
 
     @property
     def page_label(self) -> str:
@@ -68,6 +72,16 @@ class MessageResponse(BaseModel):
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     error_message: str | None = None
+    #: The query retrieval actually ran. Differs from the question when it
+    #: was reformulated -- a typo repaired against the project's own
+    #: vocabulary, or a question frame stripped.
+    retrieval_query: str | None = None
+    #: 1 for the ordinary single-pass case; 2 when a reformulated retry ran.
+    retrieval_attempts: int = 1
+    retrieval_strategy: str | None = None
+    #: Why retrieval was judged as it was, in words meant for a person. A
+    #: bare "insufficient evidence" gives a user nothing to act on.
+    retrieval_grade_reason: str | None = None
     created_at: datetime
     citations: list[CitationResponse] = Field(default_factory=list)
 

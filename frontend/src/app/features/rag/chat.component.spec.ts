@@ -53,6 +53,10 @@ function answer(overrides: Partial<RagMessage> = {}): RagMessage {
     prompt_tokens: null,
     completion_tokens: null,
     error_message: null,
+    retrieval_query: null,
+    retrieval_attempts: 1,
+    retrieval_strategy: "hybrid-rrf",
+    retrieval_grade_reason: null,
     created_at: "2026-01-01T00:00:00Z",
     citations: [
       {
@@ -64,6 +68,7 @@ function answer(overrides: Partial<RagMessage> = {}): RagMessage {
         pagination_fidelity: "exact",
         snippet: "REQ-010 The refund window shall be thirty calendar days.",
         distance: 0.17,
+        retrieval_sources: "vector,keyword",
       },
     ],
     ...overrides,
@@ -187,6 +192,7 @@ describe("ChatComponent", () => {
             pagination_fidelity: "approximate",
             snippet: "A relevant passage.",
             distance: 0.3,
+            retrieval_sources: "fuzzy",
           },
         ],
       }),
@@ -199,6 +205,100 @@ describe("ChatComponent", () => {
       .flush({ items: [], total: 0, limit: 25, offset: 0 });
 
     expect(element.textContent).toContain("pp. 3–4 (approximate)");
+  });
+
+  it("says so when it searched for something other than what was typed", async () => {
+    // Silently answering a different question is what makes a retrieval
+    // system feel untrustworthy, even when the different question was better.
+    auth.grant("rag:query");
+    await render();
+
+    const element = await ask("How long is the refnud window?", {
+      conversation_id: "c1",
+      question: answer({ id: "m1", role: "user", citations: [] }),
+      answer: answer({
+        retrieval_query: "refund window",
+        retrieval_attempts: 2,
+      }),
+      status: "answered",
+      grounded: true,
+      retrieved: 3,
+    });
+    httpMock
+      .expectOne((r) => r.url === "/api/v1/projects/p1/rag/conversations")
+      .flush({ items: [], total: 0, limit: 25, offset: 0 });
+
+    expect(element.textContent).toContain("Searched for");
+    expect(element.textContent).toContain("refund window");
+  });
+
+  it("stays quiet about the query when the typed one was used", async () => {
+    auth.grant("rag:query");
+    await render();
+
+    const element = await ask("How long is the refund window?", {
+      conversation_id: "c1",
+      question: answer({ id: "m1", role: "user", citations: [] }),
+      answer: answer({ retrieval_query: "refund window", retrieval_attempts: 1 }),
+      status: "answered",
+      grounded: true,
+      retrieved: 3,
+    });
+    httpMock
+      .expectOne((r) => r.url === "/api/v1/projects/p1/rag/conversations")
+      .flush({ items: [], total: 0, limit: 25, offset: 0 });
+
+    expect(element.textContent).not.toContain("Searched for");
+  });
+
+  it("names how each passage was found, in words rather than wire names", async () => {
+    auth.grant("rag:query");
+    await render();
+
+    const element = await ask("What is REQ-010?", {
+      conversation_id: "c1",
+      question: answer({ id: "m1", role: "user", citations: [] }),
+      answer: answer(),
+      status: "answered",
+      grounded: true,
+      retrieved: 1,
+    });
+    httpMock
+      .expectOne((r) => r.url === "/api/v1/projects/p1/rag/conversations")
+      .flush({ items: [], total: 0, limit: 25, offset: 0 });
+
+    // The fixture citation carries "vector,keyword".
+    expect(element.textContent).toContain("meaning");
+    expect(element.textContent).toContain("keyword");
+  });
+
+  it("explains a refusal instead of just declaring one", async () => {
+    // Phase 4 showed a bare "Not enough evidence", which told a user
+    // nothing they could act on.
+    auth.grant("rag:query");
+    await render();
+
+    const element = await ask("What is the airspeed of a swallow?", {
+      conversation_id: "c1",
+      question: answer({ id: "m1", role: "user", citations: [] }),
+      answer: answer({
+        content: "I could not find that in these documents.",
+        status: "insufficient_evidence",
+        citations: [],
+        retrieval_grade_reason: "no passage matched the question's terms",
+      }),
+      status: "insufficient_evidence",
+      grounded: false,
+      retrieved: 0,
+    });
+    httpMock
+      .expectOne((r) => r.url === "/api/v1/projects/p1/rag/conversations")
+      .flush({ items: [], total: 0, limit: 25, offset: 0 });
+
+    expect(element.textContent).toContain("Not enough evidence");
+    expect(element.textContent).toContain(
+      "no passage matched the question's terms",
+    );
   });
 
   it("labels an answer that cited nothing", async () => {

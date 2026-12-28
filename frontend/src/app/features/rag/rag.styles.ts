@@ -36,6 +36,18 @@ export const RAG_STYLES = `
     padding: 0.08rem 0.5rem; background: var(--surface-2);
   }
   .chip[data-tone='warn'] { border-color: var(--warn, #b8860b); color: var(--warn, #b8860b); }
+  /* Retrieval provenance sits beside the page number and must not compete
+     with it: this is context for a reader who goes looking, not a label. */
+  .chip[data-tone='muted'] {
+    border-color: transparent; background: var(--surface-2);
+    color: var(--text-3); font-size: 0.7rem; padding: 0.02rem 0.4rem;
+  }
+
+  .reformulated, .refusal-reason {
+    margin: 0.3rem 0 0; font-size: 0.78rem; color: var(--text-2);
+  }
+  .reformulated strong { color: var(--text-1); font-weight: 600; }
+  .refusal-reason { font-style: italic; }
 
   .citations { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.15rem; }
   .citations h4 { margin: 0; font-size: 0.73rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-3); font-weight: 600; }

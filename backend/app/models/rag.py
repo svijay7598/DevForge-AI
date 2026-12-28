@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    Computed,
     DateTime,
     Float,
     ForeignKey,
@@ -37,7 +38,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -87,6 +88,17 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             postgresql_with={"m": 16, "ef_construction": 64},
             postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
+        # Phase 5's lexical arms. Declared here for the same reason as the
+        # HNSW index above: the drift check reads this metadata, so an index
+        # only the migration knows about would be proposed for deletion on
+        # every autogenerate run.
+        Index("ix_chunk_text_search", "text_search", postgresql_using="gin"),
+        Index(
+            "ix_chunk_text_trgm",
+            "text",
+            postgresql_using="gin",
+            postgresql_ops={"text": "gin_trgm_ops"},
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -109,6 +121,16 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     #: Position within the document, 0-based.
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
+    #: Lexical index of ``text``, maintained by Postgres rather than by the
+    #: ingestion path. A generated column means the corpus that already
+    #: exists becomes keyword-searchable the moment the migration runs, with
+    #: no backfill and no re-embedding -- and it can never drift out of step
+    #: with ``text``, which a trigger or an application-side write could.
+    text_search: Mapped[Any] = mapped_column(
+        TSVECTOR,
+        Computed("to_tsvector('english', text)", persisted=True),
+        nullable=False,
+    )
     character_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     #: 1-based page range this chunk covers. Equal when it sits on one page.
@@ -189,6 +211,19 @@ class RagMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # ---- retrieval provenance (Phase 5) ----
+    #: The query retrieval actually ran, which is not always the one the user
+    #: typed. Recorded so a surprising answer can be explained rather than
+    #: argued about: "sytem requirements" being repaired to "system
+    #: requirements" changes the result and the user is entitled to see it.
+    retrieval_query: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: How many retrieval attempts the loop spent. 1 is the ordinary case.
+    retrieval_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    #: Which path produced the candidates, e.g. ``hybrid-rrf`` or ``vector``.
+    retrieval_strategy: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    #: Why retrieval was judged insufficient, when it was. Null on success.
+    retrieval_grade_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     conversation: Mapped[RagConversation] = relationship(back_populates="messages")
     citations: Mapped[list[RagCitation]] = relationship(
         back_populates="message",
@@ -247,7 +282,16 @@ class RagCitation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     snippet: Mapped[str] = mapped_column(Text, nullable=False)
     #: Cosine distance: 0 identical, 2 opposite. Stored as returned, not as a
     #: rescaled "relevance %" that would imply more precision than exists.
-    distance: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    #:
+    #: Nullable since Phase 5. A chunk found only by the keyword or fuzzy arm
+    #: has no cosine distance, and defaulting it to 0.0 would render in the
+    #: UI as a perfect match -- the most flattering possible lie about a
+    #: result that never went near the vector space. The API and the client
+    #: already modelled this as nullable; only the column disagreed.
+    distance: Mapped[float | None] = mapped_column(Float, nullable=True)
+    #: Which arms found this chunk, e.g. ``vector`` or ``vector,keyword``.
+    #: Agreement between arms is itself evidence, so it is worth showing.
+    retrieval_sources: Mapped[str | None] = mapped_column(String(60), nullable=True)
 
     message: Mapped[RagMessage] = relationship(back_populates="citations")
 

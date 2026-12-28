@@ -30,7 +30,14 @@ export interface Citation {
    */
   readonly pagination_fidelity: PaginationFidelity;
   readonly snippet: string;
+  /**
+   * Null for a passage found by keyword or trigram match. A `ts_rank` is not
+   * a cosine distance, and the backend deliberately sends nothing rather
+   * than a number that would render as though it were one.
+   */
   readonly distance: number | null;
+  /** Comma-separated arms that found this passage: `vector`, `keyword`, `fuzzy`. */
+  readonly retrieval_sources: string | null;
 }
 
 export interface RagMessage {
@@ -44,6 +51,14 @@ export interface RagMessage {
   readonly prompt_tokens: number | null;
   readonly completion_tokens: number | null;
   readonly error_message: string | null;
+  /** The query retrieval actually ran, which is not always the one typed. */
+  readonly retrieval_query: string | null;
+  /** 1 ordinarily; 2 when a reformulated retry ran and won. */
+  readonly retrieval_attempts: number;
+  /** `vector`, `hybrid-rrf`, or `hybrid-rrf+llm`. */
+  readonly retrieval_strategy: string | null;
+  /** Why retrieval was graded as it was, phrased for a person to read. */
+  readonly retrieval_grade_reason: string | null;
   readonly created_at: string;
   readonly citations: readonly Citation[];
 }
@@ -133,4 +148,35 @@ export function pageQualifier(fidelity: PaginationFidelity): string {
 
 export function isAnswerable(status: ProjectIndexStatus | null): boolean {
   return (status?.chunk_count ?? 0) > 0;
+}
+
+/**
+ * The arms that found a passage, as labels a reader can act on.
+ *
+ * The backend's wire names are accurate but not self-explanatory: a user
+ * reading "fuzzy" against a citation has no idea that it means their typo
+ * was matched by letter similarity.
+ */
+export function retrievalSourceLabels(citation: Citation): readonly string[] {
+  const names: Record<string, string> = {
+    vector: "meaning",
+    keyword: "keyword",
+    fuzzy: "near-spelling",
+  };
+  return (citation.retrieval_sources ?? "")
+    .split(",")
+    .map((source) => source.trim())
+    .filter((source) => source.length > 0)
+    .map((source) => names[source] ?? source);
+}
+
+/**
+ * Whether the question that was searched for differs from the one asked.
+ *
+ * Worth surfacing rather than hiding: a user who sees an unexpected answer
+ * deserves to know the system searched for something other than what they
+ * typed, and a user whose typo was repaired learns the corpus's own wording.
+ */
+export function wasReformulated(message: RagMessage): boolean {
+  return message.retrieval_attempts > 1 && message.retrieval_query !== null;
 }

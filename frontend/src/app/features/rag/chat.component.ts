@@ -21,6 +21,8 @@ import {
   RagMessage,
   pageLabel,
   pageQualifier,
+  retrievalSourceLabels,
+  wasReformulated,
 } from "@models/rag.models";
 import { problemMessage } from "@shared/utils/problem-detail";
 import { RAG_STYLES } from "./rag.styles";
@@ -127,6 +129,21 @@ import { RAG_STYLES } from "./rag.styles";
               <div class="bubble">{{ turn.content }}</div>
 
               @if (turn.role === "assistant") {
+                @if (wasReformulated(turn)) {
+                  <p class="reformulated">
+                    Searched for
+                    <strong>{{ turn.retrieval_query }}</strong>
+                    instead
+                  </p>
+                }
+                @if (
+                  turn.status === "insufficient_evidence" &&
+                  turn.retrieval_grade_reason
+                ) {
+                  <p class="refusal-reason">
+                    {{ turn.retrieval_grade_reason }}
+                  </p>
+                }
                 <div class="answer-meta">
                   @if (turn.status === "insufficient_evidence") {
                     <span class="chip" data-tone="warn"
@@ -172,6 +189,14 @@ import { RAG_STYLES } from "./rag.styles";
                             <span>{{ citation.document_filename }}</span>
                           }
                           <span class="page">{{ pageText(citation) }}</span>
+                          @for (
+                            source of sourceLabels(citation);
+                            track source
+                          ) {
+                            <span class="chip" data-tone="muted">{{
+                              source
+                            }}</span>
+                          }
                         </div>
                         <p class="snippet">{{ citation.snippet }}</p>
                       </div>
@@ -273,6 +298,28 @@ export class ChatComponent {
 
   protected pageText(citation: Citation): string {
     return `${pageLabel(citation)}${pageQualifier(citation.pagination_fidelity)}`;
+  }
+
+  /**
+   * Which arms found a passage, as readable labels.
+   *
+   * Shown per citation rather than per answer because the arms disagree:
+   * one passage can be the top semantic match while another was found only
+   * because it contains the exact identifier that was asked about.
+   */
+  protected sourceLabels(citation: Citation): readonly string[] {
+    return retrievalSourceLabels(citation);
+  }
+
+  /**
+   * Whether the question searched for differs from the one typed.
+   *
+   * Surfaced rather than hidden. Silently answering a different question is
+   * the behaviour that makes a retrieval system feel untrustworthy, even
+   * when the different question was the better one.
+   */
+  protected wasReformulated(turn: RagMessage): boolean {
+    return wasReformulated(turn);
   }
 
   /**

@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { Citation, isAnswerable, pageLabel, pageQualifier } from "./rag.models";
+import {
+  Citation,
+  RagMessage,
+  isAnswerable,
+  pageLabel,
+  pageQualifier,
+  retrievalSourceLabels,
+  wasReformulated,
+} from "./rag.models";
 
 function citation(overrides: Partial<Citation> = {}): Citation {
   return {
@@ -12,6 +20,7 @@ function citation(overrides: Partial<Citation> = {}): Citation {
     pagination_fidelity: "exact",
     snippet: "The refund window is thirty calendar days.",
     distance: 0.21,
+    retrieval_sources: "vector",
     ...overrides,
   };
 }
@@ -72,5 +81,82 @@ describe("isAnswerable", () => {
         semantic: false,
       }),
     ).toBe(true);
+  });
+});
+
+function message(overrides: Partial<RagMessage> = {}): RagMessage {
+  return {
+    id: "m1",
+    role: "assistant",
+    content: "An answer.",
+    status: "answered",
+    model: "mock:deterministic-v1",
+    embedding_model: "hashed-bow-v1",
+    latency_ms: 10,
+    prompt_tokens: null,
+    completion_tokens: null,
+    error_message: null,
+    retrieval_query: null,
+    retrieval_attempts: 1,
+    retrieval_strategy: "hybrid-rrf",
+    retrieval_grade_reason: null,
+    created_at: "2026-01-01T00:00:00Z",
+    citations: [],
+    ...overrides,
+  };
+}
+
+describe("retrievalSourceLabels", () => {
+  it("translates wire names into words a reader can act on", () => {
+    expect(
+      retrievalSourceLabels(citation({ retrieval_sources: "vector,keyword" })),
+    ).toEqual(["meaning", "keyword"]);
+  });
+
+  it("explains a fuzzy match rather than leaving it as jargon", () => {
+    expect(
+      retrievalSourceLabels(citation({ retrieval_sources: "fuzzy" })),
+    ).toEqual(["near-spelling"]);
+  });
+
+  it("has nothing to say when the backend sent nothing", () => {
+    expect(retrievalSourceLabels(citation({ retrieval_sources: null }))).toEqual(
+      [],
+    );
+  });
+
+  it("passes an unrecognised arm through rather than dropping it", () => {
+    // A future arm should appear as itself, not vanish from the UI.
+    expect(
+      retrievalSourceLabels(citation({ retrieval_sources: "graph" })),
+    ).toEqual(["graph"]);
+  });
+
+  it("ignores the empty entries a trailing comma leaves behind", () => {
+    expect(
+      retrievalSourceLabels(citation({ retrieval_sources: "vector, ,keyword," })),
+    ).toEqual(["meaning", "keyword"]);
+  });
+});
+
+describe("wasReformulated", () => {
+  it("is true only when a retry actually replaced the question", () => {
+    expect(
+      wasReformulated(
+        message({ retrieval_attempts: 2, retrieval_query: "refund window" }),
+      ),
+    ).toBe(true);
+  });
+
+  it("is false for the ordinary single-pass answer", () => {
+    expect(
+      wasReformulated(
+        message({ retrieval_attempts: 1, retrieval_query: "refund window" }),
+      ),
+    ).toBe(false);
+  });
+
+  it("is false for a message from before the field existed", () => {
+    expect(wasReformulated(message({ retrieval_query: null }))).toBe(false);
   });
 });

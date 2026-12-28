@@ -21,6 +21,7 @@ from app.api.deps import (
     AuthContextDep,
     CorrelationIdDep,
     EmbedderDep,
+    RetrieverDep,
     SessionDep,
 )
 from app.core.logging import get_logger
@@ -56,8 +57,9 @@ def _service(
     context: AuthContextDep,
     embedder: EmbedderDep,
     generator: AnswerGeneratorDep,
+    retriever: RetrieverDep,
 ) -> RagService:
-    return RagService(session, context, embedder=embedder, generator=generator)
+    return RagService(session, context, embedder=embedder, generator=generator, retriever=retriever)
 
 
 @router.post("/ask", response_model=AskResponse, summary="Ask a question")
@@ -68,9 +70,10 @@ async def ask(
     context: AuthContextDep,
     embedder: EmbedderDep,
     generator: AnswerGeneratorDep,
+    retriever: RetrieverDep,
     correlation_id: CorrelationIdDep,
 ) -> AskResponse:
-    service = _service(session, context, embedder, generator)
+    service = _service(session, context, embedder, generator, retriever)
     result = await service.ask(
         project_id=project_id,
         question=payload.question,
@@ -112,10 +115,11 @@ async def list_conversations(
     context: AuthContextDep,
     embedder: EmbedderDep,
     generator: AnswerGeneratorDep,
+    retriever: RetrieverDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> ConversationListResponse:
-    service = _service(session, context, embedder, generator)
+    service = _service(session, context, embedder, generator, retriever)
     items, total = await service.list_conversations(
         project_id=project_id, limit=limit, offset=offset
     )
@@ -134,13 +138,14 @@ async def index_status(
     context: AuthContextDep,
     embedder: EmbedderDep,
     generator: AnswerGeneratorDep,
+    retriever: RetrieverDep,
 ) -> ProjectIndexStatus:
     """Whether this project can be asked anything, and with what.
 
     Exists so the chat page can say "no indexed content yet" instead of
     letting a user type a question into a void and receive a refusal.
     """
-    service = _service(session, context, embedder, generator)
+    service = _service(session, context, embedder, generator, retriever)
     chunk_count = await service.corpus_size(project_id)
 
     # Counted in SQL rather than by loading the rows: a project's document
@@ -194,8 +199,9 @@ async def get_conversation(
     context: AuthContextDep,
     embedder: EmbedderDep,
     generator: AnswerGeneratorDep,
+    retriever: RetrieverDep,
 ) -> ConversationResponse:
-    service = _service(session, context, embedder, generator)
+    service = _service(session, context, embedder, generator, retriever)
     conversation = await service.get_conversation(conversation_id)
 
     response = ConversationResponse.model_validate(conversation)
@@ -216,9 +222,10 @@ async def delete_conversation(
     context: AuthContextDep,
     embedder: EmbedderDep,
     generator: AnswerGeneratorDep,
+    retriever: RetrieverDep,
     correlation_id: CorrelationIdDep,
 ) -> None:
-    service = _service(session, context, embedder, generator)
+    service = _service(session, context, embedder, generator, retriever)
     await service.delete_conversation(conversation_id, correlation_id=correlation_id)
     await session.commit()
 
@@ -233,6 +240,12 @@ def _message(message: RagMessage, citations: Sequence[RagCitation] = ()) -> Mess
     ``MissingGreenlet``, because the implicit IO happens outside the
     greenlet SQLAlchemy needs. Passing the citations in keeps the whole
     response built from what the service already returned.
+
+    The cost of being explicit is that a field added to ``MessageResponse``
+    and not added here serialises as its default instead of failing --
+    which is how the Phase 5 retrieval fields first shipped as blank.
+    ``tests/integration/test_hybrid_retrieval.py`` asserts them over the
+    wire for that reason.
     """
     return MessageResponse(
         id=message.id,
@@ -245,6 +258,10 @@ def _message(message: RagMessage, citations: Sequence[RagCitation] = ()) -> Mess
         prompt_tokens=message.prompt_tokens,
         completion_tokens=message.completion_tokens,
         error_message=message.error_message,
+        retrieval_query=message.retrieval_query,
+        retrieval_attempts=message.retrieval_attempts,
+        retrieval_strategy=message.retrieval_strategy,
+        retrieval_grade_reason=message.retrieval_grade_reason,
         created_at=message.created_at,
         citations=[
             CitationResponse.model_validate(citation)

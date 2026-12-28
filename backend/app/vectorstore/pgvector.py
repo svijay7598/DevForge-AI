@@ -76,17 +76,33 @@ class RetrievedChunk:
     page_end: int
     pagination_fidelity: str
     embedding_model: str
-    distance: float
+    #: ``None`` when this chunk was found by a lexical arm instead of the
+    #: vector index. A keyword rank is not a cosine distance, and coercing
+    #: one into this field would make an unmeasured match look like a
+    #: perfect one -- 0.0 means "identical".
+    distance: float | None = None
+    #: Which arms found this chunk, lowest-level provenance for the fusion
+    #: step above. Empty from the vector store itself; the retrieval
+    #: pipeline fills it in as it merges.
+    sources: tuple[str, ...] = ()
+    #: The arm's own score, on the arm's own scale: cosine distance for
+    #: vector, ``ts_rank_cd`` for keyword, ``word_similarity`` for fuzzy.
+    #: Never compared across arms -- that is what rank fusion is for.
+    score: float | None = None
 
     @property
-    def similarity(self) -> float:
+    def similarity(self) -> float | None:
         """Cosine similarity in ``[-1, 1]``, from the cosine *distance*.
 
         pgvector's ``<=>`` returns ``1 - cosine_similarity``. Exposed as a
         property rather than stored so there is one representation on the
         wire and no chance of the two drifting apart.
+
+        ``None`` for a chunk that never went through the vector index: there
+        is no similarity to report, and inventing one would be worse than
+        admitting it.
         """
-        return 1.0 - self.distance
+        return None if self.distance is None else 1.0 - self.distance
 
 
 class PgVectorStore:
@@ -180,6 +196,8 @@ class PgVectorStore:
                 pagination_fidelity=chunk.pagination_fidelity,
                 embedding_model=chunk.embedding_model,
                 distance=float(row_distance),
+                sources=("vector",),
+                score=float(row_distance),
             )
             for chunk, filename, row_distance in result.all()
         ]

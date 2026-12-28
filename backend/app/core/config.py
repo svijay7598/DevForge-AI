@@ -171,8 +171,46 @@ class Settings(BaseSettings):
     #: history crowds out the retrieved passages, and the passages are what
     #: the answer has to be grounded in.
     rag_history_turns: int = 6
-    #: How many candidates the index may return before filtering/reranking.
+    #: How many candidates each arm may return before fusion and trimming.
+    #: Larger than the final ``top_k`` on purpose: fusion can only promote a
+    #: chunk some arm already surfaced, so each arm has to reach further down
+    #: than the answer it feeds.
     retrieval_candidate_multiplier: int = 4
+
+    # ---- Hybrid retrieval (Phase 5) ----
+    #: Run the keyword and fuzzy arms alongside the vector search and fuse
+    #: the three by rank. Switching this off falls back to Phase 4 behaviour
+    #: exactly, which is the escape hatch if hybrid ever misbehaves against a
+    #: particular corpus.
+    retrieval_hybrid_enabled: bool = True
+    #: Reciprocal Rank Fusion's damping constant. 60 is the value from the
+    #: original Cormack et al. paper and the one every implementation uses;
+    #: it is exposed for tuning, not because a better number is known.
+    #: Larger flattens the contribution of rank, smaller sharpens it.
+    retrieval_fusion_k: int = 60
+    #: ``word_similarity`` floor for the fuzzy arm. 0.4 measured as the point
+    #: that still catches a one-character typo ("sytem" scores 0.737 against
+    #: text containing "system") without admitting unrelated text.
+    retrieval_fuzzy_min_similarity: float = 0.4
+    #: ``similarity`` floor when looking for a corpus word to repair a typo
+    #: to. Measured, not guessed: Postgres scores ``similarity('sytem',
+    #: 'system')`` at **0.444**, so anything above that cannot fix the single
+    #: transposed character that motivated the whole feature. 0.4 leaves a
+    #: little margin below it.
+    #:
+    #: A low floor is safer here than it looks, because a replacement is only
+    #: ever considered for a word the corpus does *not* contain -- a word that
+    #: is present matches itself at 1.0 and is left alone.
+    retrieval_vocabulary_min_similarity: float = 0.4
+    #: How many times retrieval may run for one question. 2 means: one
+    #: honest attempt, and one more with a reformulated query if the first
+    #: graded badly. Unbounded retrying would turn a bad question into a
+    #: long wait and a worse answer.
+    retrieval_max_attempts: int = 2
+    #: Reorder fused candidates with a model call. Off by default: every
+    #: question would otherwise cost money and the suite would need
+    #: credentials. Quality knob, not a correctness one.
+    retrieval_llm_rerank: bool = False
     #: Cosine distance above which a match is not worth citing. Distance, not
     #: similarity: 0 is identical, 2 is opposite.
     #: Override for the embedder's own distance cut-off. ``None`` means

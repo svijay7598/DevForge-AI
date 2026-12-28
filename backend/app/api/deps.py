@@ -24,6 +24,11 @@ from app.models.identity import User
 from app.rag.answering.generator import LangChainAnswerGenerator
 from app.rag.embeddings.base import Embedder
 from app.rag.embeddings.factory import get_embedder
+from app.rag.retrieval.base import Retriever
+from app.rag.retrieval.grading import HeuristicGrader
+from app.rag.retrieval.llm_rerank import LlmReranker
+from app.rag.retrieval.pipeline import HybridRetriever
+from app.rag.retrieval.reformulate import CorpusReformulator
 from app.repositories.identity_repository import (
     OrganizationMemberRepository,
     UserRepository,
@@ -32,6 +37,8 @@ from app.schemas.generation import AnswerGenerator
 from app.services.authorization import AuthContext
 from app.storage.base import DocumentStorage
 from app.storage.factory import get_document_storage
+from app.vectorstore.lexical import PgLexicalStore
+from app.vectorstore.pgvector import PgVectorStore
 
 # auto_error=False so a missing header raises our own RFC 7807 problem rather
 # than FastAPI's default JSON shape, which the frontend does not understand.
@@ -178,4 +185,46 @@ def get_answer_generator() -> AnswerGenerator:
 
 
 EmbedderDep = Annotated[Embedder, Depends(get_embedder)]
+
+
+def get_retriever(
+    session: SessionDep,
+    context: AuthContextDep,
+    embedder: EmbedderDep,
+    settings: SettingsDep,
+) -> Retriever:
+    """Assemble the retrieval pipeline for one request.
+
+    Built here rather than inside :class:`~app.services.rag_service.RagService`
+    for the same reason the answer generator is: the service decides who may
+    ask and what is written down, never how passages are found. It also keeps
+    the optional LLM reranker -- and with it ``app.llm`` -- out of the service
+    layer's import graph entirely.
+
+    The grader is given the same distance cut-off retrieval uses, so one
+    number governs both "worth returning" and "worth being confident about".
+    A deployment override wins over the embedder's own figure; see
+    ``Embedder.max_distance`` for why there is no single global default.
+    """
+    vectors = PgVectorStore(session, context.organization_id, settings=settings)
+    lexical = PgLexicalStore(session, organization_id=context.organization_id, settings=settings)
+    max_distance = (
+        settings.retrieval_max_distance
+        if settings.retrieval_max_distance is not None
+        else embedder.max_distance
+    )
+    return HybridRetriever(
+        vectors=vectors,
+        lexical=lexical,
+        embedder=embedder,
+        grader=HeuristicGrader(max_distance=max_distance),
+        reformulator=CorpusReformulator(lexical),
+        # Off unless a deployment asks for it: every question would otherwise
+        # cost a model call, and the suite would need credentials to run.
+        reranker=LlmReranker(settings=settings) if settings.retrieval_llm_rerank else None,
+        settings=settings,
+    )
+
+
+RetrieverDep = Annotated[Retriever, Depends(get_retriever)]
 AnswerGeneratorDep = Annotated[AnswerGenerator, Depends(get_answer_generator)]

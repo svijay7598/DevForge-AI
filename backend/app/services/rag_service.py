@@ -46,6 +46,7 @@ from app.models.enums import (
 from app.models.project import Project
 from app.models.rag import LlmUsage, RagCitation, RagConversation, RagMessage
 from app.rag.embeddings.base import Embedder, EmbeddingError
+from app.rag.retrieval.base import RetrievalOutcome, Retriever
 from app.repositories.audit_repository import AuditRepository
 from app.repositories.project_repository import (
     ProjectMemberRepository,
@@ -62,7 +63,6 @@ from app.schemas.generation import AnswerGenerator, GeneratedAnswer, Passage, Tu
 from app.services.authorization import AuthContext
 from app.vectorstore.pgvector import (
     EmbeddingSpaceMismatchError,
-    EmptyCorpusError,
     PgVectorStore,
     RetrievedChunk,
 )
@@ -109,12 +109,18 @@ class RagService:
         *,
         embedder: Embedder,
         generator: AnswerGenerator,
+        retriever: Retriever,
         settings: Settings | None = None,
     ) -> None:
         self.session = session
         self.context = context
         self.embedder = embedder
         self.generator = generator
+        #: Injected for the same reason as ``generator``: the service decides
+        #: who may ask and what gets written down, never how passages are
+        #: found. It is also what keeps the optional LLM reranker out of this
+        #: module's import graph.
+        self.retriever = retriever
         self.settings = settings or get_settings()
 
         self.conversations = RagConversationRepository(session, context.organization_id)
@@ -191,14 +197,15 @@ class RagService:
         )
         await self.session.flush()
 
-        retrieved = await self._retrieve(
+        outcome = await self._retrieve(
             project_id=project_id,
             question=question,
             document_ids=document_ids,
             top_k=top_k,
         )
+        retrieved = outcome.chunks
 
-        if not retrieved:
+        if not outcome.answerable:
             answer_row = self._add_message(
                 conversation,
                 role=MessageRole.ASSISTANT,
@@ -206,6 +213,7 @@ class RagService:
                 status=RagAnswerStatus.INSUFFICIENT_EVIDENCE,
             )
             answer_row.embedding_model = self.embedder.model_id
+            self._record_retrieval(answer_row, outcome)
             await self.session.flush()
             # No model call was made, so there is no usage to record. An
             # llm_usage row with zero tokens would be a lie about a call
@@ -214,6 +222,9 @@ class RagService:
                 "rag_no_evidence",
                 project_id=str(project_id),
                 conversation_id=str(conversation.id),
+                grade=outcome.grade.value,
+                attempts=outcome.attempts,
+                reformulated=outcome.reformulated,
             )
             return AnswerResult(conversation, asked, answer_row, [], 0)
 
@@ -250,6 +261,7 @@ class RagService:
         answer_row.prompt_tokens = generated.prompt_tokens
         answer_row.completion_tokens = generated.completion_tokens
         answer_row.error_message = generated.error_message
+        self._record_retrieval(answer_row, outcome)
         await self.session.flush()
 
         citations = self._record_citations(answer_row, generated, retrieved, question)
@@ -263,6 +275,9 @@ class RagService:
             status=generated.status.value,
             retrieved=len(retrieved),
             cited=len(citations),
+            grade=outcome.grade.value,
+            attempts=outcome.attempts,
+            strategy=outcome.strategy,
             provider=generated.actual_provider,
             fallback_reason=generated.fallback_reason,
         )
@@ -281,38 +296,40 @@ class RagService:
         question: str,
         document_ids: Sequence[uuid.UUID] | None,
         top_k: int | None,
-    ) -> list[RetrievedChunk]:
-        try:
-            vector = await self.embedder.embed_query(question)
-        except EmbeddingError as exc:
-            # Surfaced as a validation error rather than a 500: the usual
-            # cause is a deployment configured for a model it cannot load,
-            # and the message says exactly that.
-            raise ValidationError(str(exc)) from exc
+    ) -> RetrievalOutcome:
+        """Hand the question to the retriever and translate its failures.
 
+        The two errors turned into ``ValidationError`` here are both
+        configuration problems wearing a runtime disguise -- a deployment
+        pointed at a model it cannot load, or a corpus embedded by a
+        different model than the query uses. A 500 would say "we broke";
+        a 4xx with the message says what to change.
+        """
         try:
-            return await self.vectors.search(
-                embedding=vector,
-                embedding_model=self.embedder.model_id,
+            return await self.retriever.retrieve(
                 project_id=project_id,
-                top_k=top_k,
+                question=question,
                 document_ids=document_ids,
-                # The embedder owns the threshold unless a deployment has
-                # measured its own corpus and overridden it. See
-                # Embedder.max_distance for why one global number cannot
-                # serve two different vector spaces.
-                max_distance=(
-                    self.settings.retrieval_max_distance
-                    if self.settings.retrieval_max_distance is not None
-                    else self.embedder.max_distance
-                ),
+                top_k=top_k,
             )
-        except EmptyCorpusError:
-            return []
+        except EmbeddingError as exc:
+            raise ValidationError(str(exc)) from exc
         except EmbeddingSpaceMismatchError as exc:
             raise ValidationError(str(exc)) from exc
 
     # ---------------------------------------------------------------- writing
+
+    def _record_retrieval(self, message: RagMessage, outcome: RetrievalOutcome) -> None:
+        """Write down how the passages were found.
+
+        Recorded on every turn, answered or refused. A refusal is exactly
+        when a user most wants to know what was searched for -- Phase 4's
+        bare "insufficient evidence" gave them nothing to act on.
+        """
+        message.retrieval_query = outcome.query
+        message.retrieval_attempts = outcome.attempts
+        message.retrieval_strategy = outcome.strategy
+        message.retrieval_grade_reason = outcome.reason
 
     def _record_citations(
         self,
@@ -350,7 +367,9 @@ class RagService:
                 page_end=chunk.page_end,
                 pagination_fidelity=chunk.pagination_fidelity,
                 snippet=_snippet(chunk.text, question),
+                # None for a lexical-only hit. See RagCitation.distance.
                 distance=chunk.distance,
+                retrieval_sources=",".join(chunk.sources) or None,
             )
             self.citations.add(row)
             rows.append(row)
