@@ -21,6 +21,7 @@ exception.
 from __future__ import annotations
 
 import math
+import ssl
 from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlsplit
@@ -197,6 +198,37 @@ class AzureOpenAIEmbedder(Embedder):
         response = await self._post_with_retries(payload, count=len(texts))
         return self._vectors_from(response, expected=len(texts))
 
+    def _connection_failure(self, exc: Exception) -> str:
+        """Name the layer that failed, without echoing the exception text.
+
+        The distinction worth drawing is TLS against everything else. A
+        certificate failure means the host *was* reached and the connection
+        was refused on trust grounds -- a completely different thing to fix
+        from a network that is down, and in a different place.
+
+        This is written from an incident rather than from theory. An
+        intercepting proxy briefly presented its own certificate authority
+        and the resulting ``ConnectError`` was reported as "Could not reach
+        Azure OpenAI", which sent the reader to debug DNS and routing while
+        the host was reachable the whole time. The old message was true in
+        the narrow sense that no request completed, and useless.
+
+        The httpx message is still never interpolated -- it can carry the
+        URL. The OpenSSL verification reason is safe to show: it comes from
+        a fixed table of verify codes, not from anything the far end chose.
+        """
+        reason = _certificate_failure(exc)
+        if reason is None:
+            return f"Could not reach Azure OpenAI at {self._host}: {type(exc).__name__}."
+        return (
+            f"TLS certificate verification failed for {self._host}: {reason}. "
+            "The host was reached, so this is a trust problem rather than a "
+            "network one -- typically an intercepting proxy, VPN or antivirus "
+            "presenting its own certificate authority. Trust that authority in "
+            "this container (SSL_CERT_FILE) rather than disabling verification, "
+            "which would expose the API key to whatever is intercepting."
+        )
+
     async def _post_with_retries(self, payload: dict[str, Any], *, count: int) -> httpx.Response:
         """Retry only what retrying can fix.
 
@@ -223,9 +255,7 @@ class AzureOpenAIEmbedder(Embedder):
                 # Connection-level failure: DNS, TLS, refused. The message
                 # from httpx never contains the key, but it can contain the
                 # URL, so it is deliberately not interpolated.
-                raise EmbeddingError(
-                    f"Could not reach Azure OpenAI at {self._host}: {type(exc).__name__}."
-                ) from exc
+                raise EmbeddingError(self._connection_failure(exc)) from exc
 
             if response.status_code < 400:
                 return response
@@ -358,3 +388,36 @@ class AzureOpenAIEmbedder(Embedder):
         if abs(norm - 1.0) < 1e-6:
             return vector
         return [value / norm for value in vector]
+
+
+def _certificate_failure(exc: BaseException) -> str | None:
+    """The OpenSSL verification reason, when this was a TLS trust failure.
+
+    Walks the ``__cause__``/``__context__`` chain because the real error is
+    several wrappers down: ``httpx.ConnectError`` from ``httpcore`` from
+    ``ssl.SSLCertVerificationError``. Guarded against a cycle, which a
+    chained re-raise can produce.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ssl.SSLCertVerificationError):
+            # e.g. "self-signed certificate in certificate chain" -- a fixed
+            # string from OpenSSL's verify table.
+            #
+            # Read defensively: ``verify_message`` and ``reason`` are set by
+            # the ssl module when *it* raises, and are absent on an instance
+            # constructed any other way. Reaching for them directly turns a
+            # legible TLS error into an AttributeError, which is how this
+            # function would have failed in exactly the situation it exists
+            # to explain.
+            return (
+                getattr(current, "verify_message", None)
+                or getattr(current, "reason", None)
+                or "verification failed"
+            )
+        if isinstance(current, ssl.SSLError):
+            return getattr(current, "reason", None) or "TLS handshake failed"
+        current = current.__cause__ or current.__context__
+    return None

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import ssl
 from typing import Any
 
 import httpx
@@ -506,3 +507,128 @@ def test_constructing_without_credentials_is_refused() -> None:
             dimensions=768,
             api_version="2024-10-21",
         )
+
+
+class TestTlsFailuresAreNamedAsSuch:
+    """A certificate failure must not be reported as "could not reach".
+
+    Written from an incident. An intercepting proxy briefly presented its
+    own certificate authority; the resulting ``ConnectError`` was reported
+    as *"Could not reach Azure OpenAI"*, which sent the reader to debug DNS
+    and routing while the host was reachable throughout. The old message was
+    true only in the narrow sense that no request completed.
+    """
+
+    @staticmethod
+    def _intercepted() -> httpx.ConnectError:
+        """The exact chain the incident produced, wrappers and all."""
+        verify = ssl.SSLCertVerificationError(
+            1,
+            "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: "
+            "self-signed certificate in certificate chain (_ssl.c:1035)",
+        )
+        verify.verify_message = "self-signed certificate in certificate chain"
+        error = httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] ...")
+        error.__cause__ = verify
+        return error
+
+    async def test_it_says_the_certificate_failed_to_verify(self) -> None:
+        def handler(request: httpx.Request, _attempt: int) -> httpx.Response:
+            raise TestTlsFailuresAreNamedAsSuch._intercepted()
+
+        embedder, _, _ = build(handler)
+
+        with pytest.raises(EmbeddingError) as caught:
+            await embedder.embed_query("x")
+
+        message = str(caught.value)
+        assert "certificate verification failed" in message.lower()
+        assert "self-signed certificate in certificate chain" in message
+        # The claim that sends a reader to the right layer.
+        assert "host was reached" in message
+
+    async def test_it_does_not_claim_the_host_was_unreachable(self) -> None:
+        def handler(request: httpx.Request, _attempt: int) -> httpx.Response:
+            raise TestTlsFailuresAreNamedAsSuch._intercepted()
+
+        embedder, _, _ = build(handler)
+
+        with pytest.raises(EmbeddingError) as caught:
+            await embedder.embed_query("x")
+
+        assert "Could not reach" not in str(caught.value)
+
+    async def test_it_steers_away_from_disabling_verification(self) -> None:
+        """Turning verification off would hand the key to the interceptor."""
+
+        def handler(request: httpx.Request, _attempt: int) -> httpx.Response:
+            raise TestTlsFailuresAreNamedAsSuch._intercepted()
+
+        embedder, _, _ = build(handler)
+
+        with pytest.raises(EmbeddingError) as caught:
+            await embedder.embed_query("x")
+
+        message = str(caught.value)
+        assert "SSL_CERT_FILE" in message
+        assert "expose the API key" in message
+
+    async def test_an_ordinary_connection_failure_still_reads_as_one(self) -> None:
+        """The change is a new branch, not a new message for everything."""
+
+        def handler(request: httpx.Request, _attempt: int) -> httpx.Response:
+            raise httpx.ConnectError("connection refused")
+
+        embedder, _, _ = build(handler)
+
+        with pytest.raises(EmbeddingError) as caught:
+            await embedder.embed_query("x")
+
+        message = str(caught.value)
+        assert "Could not reach Azure OpenAI" in message
+        assert "certificate" not in message.lower()
+
+    async def test_a_tls_error_that_is_not_a_verification_failure(self) -> None:
+        error = httpx.ConnectError("tls")
+        error.__cause__ = ssl.SSLError(1, "WRONG_VERSION_NUMBER")
+
+        def handler(request: httpx.Request, _attempt: int) -> httpx.Response:
+            raise error
+
+        embedder, _, _ = build(handler)
+
+        with pytest.raises(EmbeddingError) as caught:
+            await embedder.embed_query("x")
+
+        assert "TLS" in str(caught.value)
+
+    async def test_the_host_is_still_named_and_the_url_still_is_not(self) -> None:
+        """The containment the original message had must survive the rewrite."""
+
+        def handler(request: httpx.Request, _attempt: int) -> httpx.Response:
+            raise TestTlsFailuresAreNamedAsSuch._intercepted()
+
+        embedder, _, _ = build(handler)
+
+        with pytest.raises(EmbeddingError) as caught:
+            await embedder.embed_query("x")
+
+        message = str(caught.value)
+        assert "devforge-test.openai.azure.com" in message
+        assert "/openai/deployments/" not in message
+        assert KEY not in message
+
+    async def test_a_cycle_in_the_exception_chain_terminates(self) -> None:
+        """A chained re-raise can make __context__ point back. Do not hang."""
+        first = httpx.ConnectError("a")
+        second = httpx.ConnectError("b")
+        first.__context__ = second
+        second.__context__ = first
+
+        def handler(request: httpx.Request, _attempt: int) -> httpx.Response:
+            raise first
+
+        embedder, _, _ = build(handler)
+
+        with pytest.raises(EmbeddingError):
+            await embedder.embed_query("x")
