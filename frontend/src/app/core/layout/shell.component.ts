@@ -1,13 +1,28 @@
-import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 
 import { AuthService } from '@core/services/auth.service';
 import { ThemeService } from '@core/services/theme.service';
+import { RAG_INSPECT } from '@models/diagnostics.models';
+import { REQUIREMENT_READ } from '@models/requirements.models';
 
 interface NavItem {
   readonly path: string;
   readonly label: string;
   readonly phase: number;
+  /**
+   * When set, the item appears only if the server granted this permission.
+   * Gating by permission rather than by phase because such an item is not
+   * "not built yet" for most users — it is built and not theirs, and
+   * showing it disabled would advertise a page they cannot open.
+   */
+  readonly permission?: string;
 }
 
 /**
@@ -37,9 +52,9 @@ interface NavItem {
 
         <nav aria-label="Main">
           <ul>
-            @for (item of navItems; track item.path) {
+            @for (item of visibleNavItems(); track item.path) {
               <li>
-                @if (item.phase <= currentPhase) {
+                @if (isAvailable(item)) {
                   <a
                     [routerLink]="item.path"
                     routerLinkActive="active"
@@ -179,13 +194,51 @@ export class ShellComponent {
   /** Raise as each phase lands; nav items at or below this are enabled. */
   protected readonly currentPhase = 4;
 
+  /**
+   * Items the current user should see at all.
+   *
+   * A permission-gated item is hidden outright rather than shown disabled.
+   * The disabled treatment means "not built yet", which would be a lie here
+   * — it is built, and it is not theirs — and it would advertise a page
+   * they cannot open.
+   */
+  protected readonly visibleNavItems = computed(() =>
+    this.navItems.filter(
+      (item) => !item.permission || this.auth.can(item.permission),
+    ),
+  );
+
+  /**
+   * Link, or greyed-out placeholder?
+   *
+   * A permission-gated item has already passed the filter above, so holding
+   * the permission is what makes it available — it exists today regardless
+   * of which phase the rest of the sidebar is waiting on.
+   */
+  protected isAvailable(item: NavItem): boolean {
+    return item.permission
+      ? this.auth.can(item.permission)
+      : item.phase <= this.currentPhase;
+  }
+
   protected readonly navItems: readonly NavItem[] = [
     { path: '/dashboard', label: 'Dashboard', phase: 1 },
     { path: '/projects', label: 'Projects', phase: 2 },
     { path: '/documents', label: 'Documents', phase: 3 },
     { path: '/chat', label: 'Ask Documents', phase: 4 },
+    {
+      path: '/rag-pipeline',
+      label: 'RAG Pipeline',
+      phase: 5,
+      permission: RAG_INSPECT,
+    },
     { path: '/agentic-rag', label: 'Agentic Retrieval', phase: 5 },
-    { path: '/requirements', label: 'Requirements', phase: 6 },
+    {
+      path: '/requirements',
+      label: 'Requirements',
+      phase: 6,
+      permission: REQUIREMENT_READ,
+    },
     { path: '/agents', label: 'AI Agents', phase: 7 },
     { path: '/workflows', label: 'Workflows', phase: 7 },
     { path: '/architecture', label: 'Architecture', phase: 8 },

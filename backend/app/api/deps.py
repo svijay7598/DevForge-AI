@@ -15,6 +15,7 @@ from fastapi import Depends, Header, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.requirements.extractor import AgentRequirementExtractor
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AuthenticationError, AuthorizationError
 from app.core.security import TokenError, decode_access_token
@@ -24,7 +25,7 @@ from app.models.identity import User
 from app.rag.answering.generator import LangChainAnswerGenerator
 from app.rag.embeddings.base import Embedder
 from app.rag.embeddings.factory import get_embedder
-from app.rag.retrieval.base import Retriever
+from app.rag.retrieval.base import RetrievalExplainer, Retriever
 from app.rag.retrieval.grading import HeuristicGrader
 from app.rag.retrieval.llm_rerank import LlmReranker
 from app.rag.retrieval.pipeline import HybridRetriever
@@ -35,6 +36,7 @@ from app.repositories.identity_repository import (
     OrganizationMemberRepository,
     UserRepository,
 )
+from app.schemas.extraction import RequirementExtractor
 from app.schemas.generation import AnswerGenerator, CitationValidator
 from app.services.authorization import AuthContext
 from app.storage.base import DocumentStorage
@@ -208,6 +210,22 @@ def get_retriever(
     A deployment override wins over the embedder's own figure; see
     ``Embedder.max_distance`` for why there is no single global default.
     """
+    return _build_retriever(session, context, embedder, settings)
+
+
+def _build_retriever(
+    session: AsyncSession,
+    context: AuthContext,
+    embedder: Embedder,
+    settings: Settings,
+) -> HybridRetriever:
+    """The one place the pipeline is assembled.
+
+    Returns the concrete class rather than a protocol so that both the
+    answer path (which wants :class:`Retriever`) and the diagnostics probe
+    (which wants :class:`RetrievalExplainer`) can be served from it without
+    either assembling its own.
+    """
     vectors = PgVectorStore(session, context.organization_id, settings=settings)
     lexical = PgLexicalStore(session, organization_id=context.organization_id, settings=settings)
     max_distance = (
@@ -226,6 +244,22 @@ def get_retriever(
         reranker=LlmReranker(settings=settings) if settings.retrieval_llm_rerank else None,
         settings=settings,
     )
+
+
+def get_retrieval_explainer(
+    session: SessionDep,
+    context: AuthContextDep,
+    embedder: EmbedderDep,
+    settings: SettingsDep,
+) -> RetrievalExplainer:
+    """The same pipeline the answer route gets, typed as the explainer.
+
+    Both this and :func:`get_retriever` go through ``_build_retriever``, so
+    the probe cannot end up configured differently from the thing it is
+    meant to describe. A diagnostic reporting a reranker the answer path is
+    not running would be worse than no diagnostic at all.
+    """
+    return _build_retriever(session, context, embedder, settings)
 
 
 def get_citation_validator(settings: SettingsDep) -> CitationValidator | None:
@@ -249,6 +283,24 @@ def get_citation_validator(settings: SettingsDep) -> CitationValidator | None:
     return overlap
 
 
+def get_requirement_extractor() -> RequirementExtractor:
+    """The thing that reads documents and proposes requirements.
+
+    Injected from here for the reason the answer generator is: the service
+    layer is forbidden from importing ``app.agents`` or ``app.llm`` at all
+    (import contract C3). That is what lets the grounding check, the review
+    state machine and every isolation test run with no credentials and no
+    network -- the service is handed a protocol, and a ten-line fake
+    satisfies it.
+
+    The concrete extractor degrades on its own: with no credentials it runs
+    the rule engine alone and says so on the run, rather than failing.
+    """
+    return AgentRequirementExtractor()
+
+
 RetrieverDep = Annotated[Retriever, Depends(get_retriever)]
+RetrievalExplainerDep = Annotated[RetrievalExplainer, Depends(get_retrieval_explainer)]
 AnswerGeneratorDep = Annotated[AnswerGenerator, Depends(get_answer_generator)]
 CitationValidatorDep = Annotated[CitationValidator | None, Depends(get_citation_validator)]
+RequirementExtractorDep = Annotated[RequirementExtractor, Depends(get_requirement_extractor)]

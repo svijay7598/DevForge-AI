@@ -28,10 +28,20 @@ class RoleProfile:
 #: consumed by a parser rather than a person. Nothing here is creative
 #: writing: an invented requirement or a hallucinated citation is the
 #: failure mode we are designing against.
+#:
+#: Output budgets are sized by what the role has to *emit*, which for the
+#: extraction and classification roles is not the same thing as how much it
+#: reads. Both echo verbatim quotes back -- that is what makes their output
+#: checkable against the source -- so a page of dense requirements costs
+#: roughly its own length again in output. Sized too small, the failure is
+#: silent and misleading: the provider stops mid-string at its token limit
+#: and the caller reports invalid JSON.
 ROLE_PROFILES: dict[TaskRole, RoleProfile] = {
-    TaskRole.EXTRACTION: RoleProfile(0.0, 2048, "Pull structured facts out of a document."),
+    TaskRole.EXTRACTION: RoleProfile(
+        0.0, 8192, "Pull structured facts, with their verbatim quotes, out of a document."
+    ),
     TaskRole.CLASSIFICATION: RoleProfile(
-        0.0, 256, "Put an item into one of a known set of buckets."
+        0.0, 8192, "Classify a batch of items, quoting each one back to identify it."
     ),
     TaskRole.LONG_CONTEXT: RoleProfile(0.1, 4096, "Reason over a whole document at once."),
     TaskRole.REASONING: RoleProfile(0.2, 4096, "Analyse gaps, risks and architecture trade-offs."),

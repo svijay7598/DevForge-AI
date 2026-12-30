@@ -19,3 +19,5 @@ decision, consequences — including the bad ones.
 | [0012](0012-azure-openai-embeddings.md) | Azure OpenAI as a third embedding backend | Accepted |
 | [0013](0013-rank-fusion-over-hybrid-retrieval-arms.md) | Rank fusion over three retrieval arms | Accepted, amended |
 | [0014](0014-citation-support-is-checked.md) | A citation is checked, not assumed | Accepted |
+| [0015](0015-owner-only-retrieval-diagnostics.md) | Retrieval explains itself, to the owner | Accepted |
+| [0016](0016-a-requirement-is-grounded-or-unresolved.md) | A requirement is grounded, or it is unresolved | Accepted |

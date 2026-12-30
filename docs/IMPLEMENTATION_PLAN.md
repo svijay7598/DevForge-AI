@@ -424,12 +424,181 @@ database, the REQ-010 turn carries `query_class = lexical` and
 recorded `supported` with no warn chip — the absence of a false alarm on a
 correct answer being the result, not the non-result.
 
-## Phase 6 — requirement intelligence
+## Phase 5c — the pipeline, visible · delivered
 
-BRD extraction, requirement analysis, resolution, gap and risk agents;
-requirement approval workflow; traceability.
+An owner-only **RAG Pipeline** page: the configured pipeline end to end, the
+chunks a document was actually split into, and a probe that runs real
+retrieval and shows each arm's ranking and the fused arithmetic.
 
-**Watch:** unknowns must be marked `unresolved`, never invented.
+It exists because the same throwaway script had been written three times —
+`probe_arms.py`, `probe_test_arms.py`, `probe_routing.py` — each one
+re-running the arms by hand to answer *"why did it cite that?"*. The
+measurement that settled ADR-0013 came out of one of them.
+
+- [ADR-0015](adr/0015-owner-only-retrieval-diagnostics.md) — why owner-only,
+  why an allowlist, and why the probe shares the pipeline's code path.
+
+### The ADR-0013 measurement, now in the product
+
+Driven live against Azure embeddings, *"What does REQ-010 say?"* renders:
+
+```
+1  #1 · srs_payments.pdf  0.04046  meaning #3, keyword #1
+2  #3 · srs_payments.pdf  0.04020  meaning #1, keyword #3
+3  #2 · srs_payments.pdf  0.03982  meaning #4, keyword #2
+4  #0 · srs_payments.pdf  0.03957  meaning #2, keyword #4
+```
+
+The same numbers Phase 5b measured through a container shell. The chunk
+inspector shows that corpus split into four windows with **measured**
+overlaps of 149, 148 and 142 characters against a configured maximum of
+150 — the splitter preferring a real break point, shown rather than claimed.
+
+### What the user sees
+
+Only an owner sees anything: the nav item is hidden, the route redirects,
+and all three endpoints return 403 — verified on the live stack with a
+seeded administrator, who keeps `rag:read` and `rag:query` throughout.
+
+### It found a bug on its first run
+
+The page reported the embedding model as
+`sentence-transformers/all-mpnet-base-v2` while the corpus was really
+embedded by `azure-openai:text-embedding-3-small:768`: the snapshot read the
+*setting*, and the Azure backend names its own model and ignores it. A page
+built to prevent that class of mistake made it. It now asks the embedder
+what it is, carries the setting beside it, and says **"setting ignored"**
+when they differ.
+
+### What this phase does **not** include
+
+- **No configuration editing.** The page reads. A screen that both explains
+  and changes the pipeline makes every explanation on it a moving target.
+- **No streaming answers.** Still one response per question.
+
+### Known, measured, carried forward
+
+- **The probe is unthrottled.** Owner-only is all that limits how often a
+  real embedding call can be fired. A rate limit belongs with Phase 10's
+  quota work.
+- **Chunk listing is capped at 200** and truncates rather than paginating.
+- **A snippet can still mislead.** It is centred on the first query term the
+  chunk contains — the fix for `REQ-010` sitting 550 characters into its
+  chunk — but a chunk matching on a term the question does not contain still
+  shows its head.
+- **`ListQueueBroker` still has no acknowledgement.** Unchanged since
+  Phase 3.
+
+### Verified
+
+664 backend tests, 95.44% coverage (gate 70%) · 172 frontend tests · ruff,
+ruff-format, mypy, eslint clean · **10/10 import contracts kept** (no new
+contract: the service depends on a protocol, which is what C3 already
+covers) · no migration — this phase reads · gitleaks clean.
+
+Both secret guards were verified by **deliberately breaking them**: a leaked
+credential under its own name was caught by the name check, and one copied
+out under an innocuous name passed that check and was caught only by the
+value check. The probe's rank cross-check was verified the same way — a
+one-off error in the reported ranks fails the test.
+
+Driven in a headless browser as an owner: seventeen assertions, **zero
+console errors and zero failed requests** (one request cancelled by
+navigation, reported separately rather than counted as a failure).
+
+## Phase 6a — requirement intelligence, grounded · delivered
+
+The first phase that produces the artefact the product exists for: a set of
+requirements extracted from a project's documents and signed off, one at a
+time, by a person.
+
+**Every stored requirement carries a verbatim span that was verified against
+the real page text before the row was written.** A proposal whose quote is
+not in any page does not become a requirement; it becomes an `unresolved`
+entry carrying its reason. "Never invented" is therefore a property of the
+write path rather than a line in a prompt.
+
+- [ADR-0016](adr/0016-a-requirement-is-grounded-or-unresolved.md) — why
+  every requirement carries a checked quote, why two engines merge, and why
+  the mock emits schema-valid JSON.
+
+### What was built
+
+- **Three tables** (`requirement_runs`, `requirements`, `requirement_evidence`)
+  and migration `0007_requirements`. `original_statement` is never
+  overwritten by an edit, so what the document said survives every review.
+- **Three new permissions** — `requirement:read`, `requirement:extract`
+  (spends model calls, like `rag:query`), `requirement:review`. Owner gets
+  them by construction from `frozenset(Permission)`.
+- **Two engines.** A deterministic rule extractor with no model and no
+  network, plus agents #2 (BRD extraction) and #3 (requirement analysis),
+  merged, with `source_engine` recording `rule`, `model` or `both`.
+- **The agent contract**, implemented for the first time: `app/agents/base.py`
+  (versioned prompts, bounded calls, failures returned not raised) and
+  `app/agents/structured.py` (native constrained decoding where it exists,
+  prompted JSON where it does not, Pydantic validation on both paths).
+- **A schema-aware mock**, so the whole agent path runs offline.
+- **The review screen** — provenance panel, status filters, per-requirement
+  approve / reject / edit, with an `unresolved` entry styled unlike a
+  requirement and refused approval by both the API and the UI.
+- **A deterministic eval** in `datasets/eval/requirements/` — rule
+  precision, recall and grounding rate against a hand-checked golden set,
+  zero model calls, running in the normal suite.
+
+### Checks
+
+881 backend tests (up from 671) at **95%** coverage · 204 frontend tests in
+23 files · ruff, ruff-format, mypy, eslint clean · **11/11 import contracts
+kept**, including new **C11** (the rule engine may not import `app.llm`) ·
+`alembic check` reports no drift · gitleaks clean across backend, frontend,
+docs, infra and datasets.
+
+Four guards were verified by **deliberately breaking them**, each restored
+after: C11 (adding one `app.llm` import), the grounding check (relaxed to
+prefix matching), the ungrounded→`unresolved` rule, and the NFR
+classification threshold. Each mutation failed the tests that claim it.
+
+Run against the payments SRS **with no credentials** (rules only, 26
+grounded requirements) and **with a live Gemini key** (27 grounded, 25 with
+model-written acceptance criteria, 3 unresolved, 0 ungrounded). Both
+produce a fully grounded set; they differ in coverage and classification,
+which is the property the credential-free path was built to keep.
+
+Driven in a headless browser: nine steps — sign in, find the nav entry,
+pick a project, confirm `REQ-010` shows its page and exact sentence, confirm
+an `unresolved` entry states why and offers no Approve, edit a requirement
+and see what the document said beside it, approve, reject, filter — **zero
+console errors**.
+
+### Found by running it, with a green suite behind it
+
+Three defects that no test would have caught, each now pinned by one that
+fails without its fix:
+
+1. The worker was never told to import `requirement_tasks`, so every run sat
+   at `queued` for ever. A test now reads `docker-compose.yml` and fails if
+   a module declaring a `@broker.task` is missing from the worker command.
+2. A redelivered task re-extracted everything and died on a unique
+   constraint. The task now refuses a run that is not `queued`.
+3. Gemini rejects this phase's schema at `ainvoke` with HTTP 400, and the
+   stale global `LLM_MAX_OUTPUT_TOKENS=1536` silently truncated every reply
+   that got through. Both fixed; the ceiling is now opt-in and a truncated
+   reply says so by name.
+
+**Carried forward:** a second run replaces the list rather than merging
+approvals into it; `ListQueueBroker` still has no acknowledgement; grounding
+is lexical, so it proves a sentence exists, not that the extraction is a
+fair reading of it.
+
+## Phase 6b — resolution, gaps and risk
+
+Resolution against a reference architecture (#4), gap analysis (#5), risk
+analysis (#6), generated clarification questions, and carrying approvals
+forward across a re-extraction.
+
+**Watch:** unknowns must be marked `unresolved`, never invented — the same
+rule, now applied to agents that reason rather than extract, where there is
+no quote to check against.
 
 ## Phase 7 — multi-agent orchestration
 

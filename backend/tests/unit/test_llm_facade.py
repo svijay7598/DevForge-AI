@@ -12,7 +12,13 @@ from langchain_core.outputs import ChatGeneration, LLMResult
 from pydantic import SecretStr
 
 from app.core.config import Settings
-from app.llm.client import MOCK_PROVIDER, get_chat_model, resolve_model_id, split_model_id
+from app.llm.client import (
+    MOCK_PROVIDER,
+    _output_budget,
+    get_chat_model,
+    resolve_model_id,
+    split_model_id,
+)
 from app.llm.errors import (
     LlmConfigurationError,
     LlmRateLimitedError,
@@ -240,3 +246,43 @@ def _ai_message_with_usage(*, input_tokens: int | None, output_tokens: int | Non
             "total_tokens": input_tokens + (output_tokens or 0),
         },
     )
+
+
+# --------------------------------------------------------- output budgets
+
+
+class TestTheOutputBudget:
+    """What a role is allowed to emit, and who gets to lower it.
+
+    The global ceiling used to default to 1536 and was applied as an
+    unconditional ``min()``, so the per-role budgets below it never took
+    effect. Nothing failed loudly: the provider stopped at the limit and
+    the caller reported invalid JSON. These tests pin the shape that keeps
+    a cost guard available without letting it silently rewrite the table.
+    """
+
+    def test_a_role_gets_its_own_budget_by_default(self) -> None:
+        for role in TaskRole:
+            assert _output_budget(profile_for(role), settings()) == (
+                ROLE_PROFILES[role].max_output_tokens
+            )
+
+    def test_an_operator_can_still_cap_spend(self) -> None:
+        capped = settings(llm_max_output_tokens=512)
+
+        assert _output_budget(profile_for(TaskRole.CODE_GENERATION), capped) == 512
+
+    def test_a_ceiling_above_the_role_changes_nothing(self) -> None:
+        generous = settings(llm_max_output_tokens=100_000)
+        profile = profile_for(TaskRole.RAG_ANSWER)
+
+        assert _output_budget(profile, generous) == profile.max_output_tokens
+
+    def test_the_roles_that_echo_their_source_have_room_to(self) -> None:
+        """Extraction and classification quote the document back verbatim.
+
+        A budget that cannot hold the quotes makes the grounding check
+        impossible to satisfy, because the quote is what gets checked.
+        """
+        for role in (TaskRole.EXTRACTION, TaskRole.CLASSIFICATION):
+            assert profile_for(role).max_output_tokens >= 4096

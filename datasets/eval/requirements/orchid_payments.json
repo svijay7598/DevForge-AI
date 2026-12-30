@@ -1,0 +1,153 @@
+{
+  "name": "Orchid Payments SRS",
+  "source": "backend/tests/fixtures/documents/srs_payments.pdf",
+  "document_filename": "srs_payments.pdf",
+  "pagination_fidelity": "exact",
+  "notes": "A conventional numbered specification: every requirement carries a REQ identifier and every numbered line states an obligation. That is what makes the recall, precision and grounding thresholds 1.00 -- there is nothing ambiguous here for an extractor to be forgiven for.",
+  "pages": [
+    {
+      "page_number": 1,
+      "text": "SOFTWARE REQUIREMENTS SPECIFICATION - ORCHID PAYMENTS\n1. Introduction\nThis specification describes the Orchid payments platform. It covers merchant\naccount registration, order placement, invoicing, settlement and the reporting\nsurfaces exposed to merchants and to internal finance staff. Every requirement\nin this document carries a stable REQ identifier and may be referenced from the\ntraceability matrix held in the companion architecture note.\n2. Registration and accounts\nREQ-001 The platform shall support merchant self-registration with email\nverification completed before any order may be placed against the account.\nRegistration collects a trading name, a registered billing address, a primary\ncontact and at least one settlement bank account.\nREQ-002 The platform shall record every order against exactly one merchant\naccount and shall never permit an order to be reassigned between merchants\nonce that order has been invoiced to the buying customer.\nREQ-003 A merchant account shall support an unlimited number of named users,\neach holding exactly one of the roles owner, administrator or analyst.\nREQ-004 Deactivating a merchant account shall preserve all historic orders and\ninvoices in a read-only form for the statutory retention period.\nREQ-005 The registration flow shall reject disposable email domains using a\nlist that operations staff can update without a software release.\nREQ-006 A merchant shall be able to export their own account data in a\nmachine-readable format within twenty-four hours of making the request.\n"
+    },
+    {
+      "page_number": 2,
+      "text": "REFUNDS, CANCELLATIONS AND DISPUTES\n3. Refunds\nREQ-010 The refund window shall be thirty calendar days from the date of\ndelivery. A refund requested after the refund window has closed shall be\nrejected with an explanatory message and shall not be queued for manual\nreview by the merchant's support team.\nREQ-011 Refunds shall be issued to the original payment method used for the\norder. The platform shall not support refunding to an alternative card, to a\ndifferent bank account, or to a store credit balance.\nREQ-012 A partial refund shall be permitted for any amount up to the value of\nthe original order less any shipping charges already incurred by the merchant.\nREQ-013 The platform shall notify the merchant within one business day of any\nrefund exceeding five hundred pounds in value.\nREQ-014 A cancellation requested before despatch shall be processed without a\nrestocking fee. A cancellation after despatch shall follow the refund rules\nabove and may attract return shipping costs.\nREQ-015 Where a card scheme dispute is raised, the platform shall freeze the\ndisputed amount from the next settlement run until the dispute is resolved.\nREQ-016 Dispute evidence shall be uploadable by the merchant for fourteen days\nfrom the date the dispute was notified.\n"
+    },
+    {
+      "page_number": 3,
+      "text": "SECURITY AND DATA PROTECTION\n4. Security\nREQ-020 All data at rest shall be encrypted using AES-256. Key rotation shall\noccur at least annually and shall not require downtime of the payments API or\nof the merchant reporting surfaces.\nREQ-021 All data in transit shall use TLS 1.3 or later. Connections offering\nonly an earlier protocol version shall be refused rather than downgraded.\nREQ-022 Access to production customer records shall require a documented\nsupport ticket and shall be written to an append-only audit trail retained\nfor seven years.\nREQ-023 Passwords shall be stored using a memory-hard hashing function with\nper-user salts. Reversible encryption of passwords is expressly prohibited.\nREQ-024 Card numbers shall never be persisted by the platform. Only the\nscheme token returned by the acquirer may be stored against an order.\nREQ-025 Administrative access to the production environment shall require\nhardware-backed multi-factor authentication.\nREQ-026 Security patches rated critical shall be applied to production within\nseventy-two hours of a fixed release becoming available.\n"
+    }
+  ],
+  "requirements": [
+    {
+      "external_ref": "REQ-001",
+      "kind": "functional",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-002",
+      "kind": "functional",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-003",
+      "kind": "functional",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-004",
+      "kind": "non_functional",
+      "category": "data-governance",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-005",
+      "kind": "functional",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-006",
+      "kind": "functional",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-010",
+      "kind": "functional",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-011",
+      "kind": "functional",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-012",
+      "kind": "functional",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-013",
+      "kind": "functional",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-014",
+      "kind": "functional",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-015",
+      "kind": "functional",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-016",
+      "kind": "functional",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-020",
+      "kind": "non_functional",
+      "category": "security",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-021",
+      "kind": "non_functional",
+      "category": "security",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-022",
+      "kind": "non_functional",
+      "category": "security",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-023",
+      "kind": "non_functional",
+      "category": "security",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-024",
+      "kind": "non_functional",
+      "category": "security",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-025",
+      "kind": "non_functional",
+      "category": "security",
+      "priority": "must"
+    },
+    {
+      "external_ref": "REQ-026",
+      "kind": "non_functional",
+      "category": "security",
+      "priority": "must"
+    }
+  ],
+  "unlabelled_obligations": [
+    "A refund requested after the refund window has closed shall be rejected",
+    "The platform shall not support refunding to an alternative card",
+    "A cancellation after despatch shall follow the refund rules above",
+    "Key rotation shall occur at least annually",
+    "Connections offering only an earlier protocol version shall be refused"
+  ],
+  "must_not_extract": [
+    "This specification describes the Orchid payments platform",
+    "Every requirement in this document carries a stable REQ identifier",
+    "Registration collects a trading name, a registered billing address"
+  ],
+  "unresolved": [],
+  "thresholds": {
+    "recall": 1.0,
+    "precision": 1.0,
+    "grounding_rate": 1.0,
+    "kind_accuracy": 0.95
+  },
+  "known_misses": {
+    "REQ-024": "\"Card numbers shall never be persisted by the platform\" is a security constraint, but the sentence carries no quality-attribute term for the rule engine to match on, so it is classified functional. A reviewer or the classification agent corrects it. Recorded rather than fixed by adding \"card number\" to the keyword list, which would be fitting the engine to this one document."
+  }
+}

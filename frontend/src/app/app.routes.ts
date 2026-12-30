@@ -1,6 +1,9 @@
 import { Routes } from "@angular/router";
 
 import { authGuard, guestGuard } from "@core/guards/auth.guard";
+import { requirePermission } from "@core/guards/permission.guard";
+import { RAG_INSPECT } from "@models/diagnostics.models";
+import { REQUIREMENT_READ } from "@models/requirements.models";
 
 /**
  * Two halves.
@@ -126,6 +129,32 @@ export const routes: Routes = [
         loadComponent: () =>
           import("@features/documents/document-hub.component").then(
             (m) => m.DocumentHubComponent,
+          ),
+      },
+      {
+        // Owner-only. The guard keeps a user who cannot use the page from
+        // landing on one whose every request would 403; the server is what
+        // actually refuses them.
+        path: "rag-pipeline",
+        pathMatch: "full",
+        title: "RAG pipeline · DevForge AI",
+        canActivate: [requirePermission(RAG_INSPECT)],
+        loadComponent: () =>
+          import("@features/diagnostics/rag-pipeline.component").then(
+            (m) => m.RagPipelineComponent,
+          ),
+      },
+      {
+        // Requirements are listed project by project, like documents, but
+        // the picker lives inside the page: a reviewer works through one
+        // project's list and then moves to the next.
+        path: "requirements",
+        pathMatch: "full",
+        title: "Requirements · DevForge AI",
+        canActivate: [requirePermission(REQUIREMENT_READ)],
+        loadComponent: () =>
+          import("@features/requirements/requirements.component").then(
+            (m) => m.RequirementsComponent,
           ),
       },
       {

@@ -38,12 +38,16 @@ from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
 from app.rag.embeddings.base import Embedder
 from app.rag.retrieval.base import (
+    ArmHit,
+    FusedHit,
     GradedRetrieval,
     QueryReformulator,
     Reranker,
+    RetrievalExplanation,
     RetrievalGrade,
     RetrievalGrader,
     RetrievalOutcome,
+    RetrievalTrace,
 )
 from app.rag.retrieval.classify import QueryClass, arm_weights, classify_query
 from app.rag.retrieval.fusion import reciprocal_rank_fusion
@@ -55,6 +59,12 @@ from app.vectorstore.pgvector import (
 )
 
 logger = get_logger(__name__)
+
+
+def _ranked(chunks: list[RetrievedChunk]) -> list[ArmHit]:
+    """An arm's own result list, numbered from 1."""
+    return [ArmHit(rank=position, chunk=chunk) for position, chunk in enumerate(chunks, start=1)]
+
 
 #: Grades ordered worst to best, so two attempts can be compared.
 _RANKING = {
@@ -94,6 +104,44 @@ class HybridRetriever:
         document_ids: Sequence[uuid.UUID] | None = None,
         top_k: int | None = None,
     ) -> RetrievalOutcome:
+        explanation = await self._run(
+            project_id=project_id,
+            question=question,
+            document_ids=document_ids,
+            top_k=top_k,
+        )
+        return explanation.outcome
+
+    async def explain(
+        self,
+        *,
+        project_id: uuid.UUID,
+        question: str,
+        document_ids: Sequence[uuid.UUID] | None = None,
+        top_k: int | None = None,
+    ) -> RetrievalExplanation:
+        """The same retrieval, with the per-arm working kept.
+
+        Calls exactly what :meth:`retrieve` calls -- not a reconstruction of
+        it. A diagnostic that re-implements the thing it describes starts
+        lying the first time the original changes, and the scripts this
+        replaced did precisely that three times over.
+        """
+        return await self._run(
+            project_id=project_id,
+            question=question,
+            document_ids=document_ids,
+            top_k=top_k,
+        )
+
+    async def _run(
+        self,
+        *,
+        project_id: uuid.UUID,
+        question: str,
+        document_ids: Sequence[uuid.UUID] | None = None,
+        top_k: int | None = None,
+    ) -> RetrievalExplanation:
         limit = top_k if top_k is not None else self.settings.retrieval_top_k
         attempts = max(1, self.settings.retrieval_max_attempts)
 
@@ -103,13 +151,16 @@ class HybridRetriever:
         # attempt is ranked, which is not something the user asked for.
         query_class = classify_query(question) if self.settings.retrieval_routing_enabled else None
 
-        chunks = await self._search(
+        passes: list[RetrievalTrace] = []
+
+        chunks, trace = await self._search(
             project_id=project_id,
             query=question,
             document_ids=document_ids,
             top_k=limit,
             query_class=query_class,
         )
+        passes.append(trace)
         graded = self.grader.grade(question=question, chunks=chunks)
 
         best: tuple[list[RetrievedChunk], GradedRetrieval, str] = (chunks, graded, question)
@@ -123,6 +174,7 @@ class HybridRetriever:
                 top_k=limit,
                 baseline=best,
                 query_class=query_class,
+                passes=passes,
             )
             if retried is not None:
                 best, used_attempts = retried, 2
@@ -131,15 +183,18 @@ class HybridRetriever:
         if self.reranker is not None and chunks:
             chunks = await self.reranker.rerank(question=query, chunks=chunks, top_k=limit)
 
-        return RetrievalOutcome(
-            chunks=chunks,
-            grade=graded.grade,
-            reason=graded.reason,
-            query=query,
-            original_query=question if query != question else None,
-            attempts=used_attempts,
-            strategy=self._strategy(query_class),
-            query_class=query_class.value if query_class is not None else None,
+        return RetrievalExplanation(
+            outcome=RetrievalOutcome(
+                chunks=chunks,
+                grade=graded.grade,
+                reason=graded.reason,
+                query=query,
+                original_query=question if query != question else None,
+                attempts=used_attempts,
+                strategy=self._strategy(query_class),
+                query_class=query_class.value if query_class is not None else None,
+            ),
+            passes=passes,
         )
 
     # ------------------------------------------------------------- internals
@@ -153,6 +208,7 @@ class HybridRetriever:
         top_k: int,
         baseline: tuple[list[RetrievedChunk], GradedRetrieval, str],
         query_class: QueryClass | None,
+        passes: list[RetrievalTrace],
     ) -> tuple[list[RetrievedChunk], GradedRetrieval, str] | None:
         """One reformulated attempt, kept only if it grades better."""
         if self.reformulator is None:
@@ -162,13 +218,17 @@ class HybridRetriever:
         if not rewritten:
             return None
 
-        chunks = await self._search(
+        chunks, trace = await self._search(
             project_id=project_id,
             query=rewritten,
             document_ids=document_ids,
             top_k=top_k,
             query_class=query_class,
         )
+        # Recorded before the grade decides anything. A second pass that
+        # loses is exactly the one a reader wants to see, and dropping it
+        # would make the retry look like it never happened.
+        passes.append(trace)
         graded = self.grader.grade(question=rewritten, chunks=chunks)
 
         _, baseline_grade, _ = baseline
@@ -191,10 +251,19 @@ class HybridRetriever:
         document_ids: Sequence[uuid.UUID] | None,
         top_k: int,
         query_class: QueryClass | None = None,
-    ) -> list[RetrievedChunk]:
+    ) -> tuple[list[RetrievedChunk], RetrievalTrace]:
         if not self.settings.retrieval_hybrid_enabled:
-            return await self._vector(
+            vector_only = await self._vector(
                 project_id=project_id, query=query, document_ids=document_ids, top_k=top_k
+            )
+            # ``fused`` stays empty rather than being filled in with the
+            # vector order. No fusion ran, and a trace that implies it did
+            # would misreport the one setting the reader is looking at.
+            return vector_only, RetrievalTrace(
+                query=query,
+                arms={"vector": _ranked(vector_only)},
+                weights={},
+                fused=[],
             )
 
         # Sequential, not concurrent. The obvious next thought is "these are
@@ -220,17 +289,33 @@ class HybridRetriever:
             ),
         )
 
+        arms = {"vector": vector, "keyword": keyword, "fuzzy": fuzzy}
+        weights = (
+            arm_weights(query_class, lexical_weight=self.settings.retrieval_lexical_arm_weight)
+            if query_class is not None
+            else {}
+        )
         fused = reciprocal_rank_fusion(
-            {"vector": vector, "keyword": keyword, "fuzzy": fuzzy},
+            arms,
             k=self.settings.retrieval_fusion_k,
             limit=top_k,
-            weights=(
-                arm_weights(query_class, lexical_weight=self.settings.retrieval_lexical_arm_weight)
-                if query_class is not None
-                else None
-            ),
+            weights=weights or None,
         )
-        return [candidate.chunk for candidate in fused]
+        trace = RetrievalTrace(
+            query=query,
+            arms={name: _ranked(hits) for name, hits in arms.items()},
+            weights=dict(weights),
+            fused=[
+                FusedHit(
+                    rank=position,
+                    chunk=candidate.chunk,
+                    fused_score=candidate.fused_score,
+                    ranks=dict(candidate.ranks),
+                )
+                for position, candidate in enumerate(fused, start=1)
+            ],
+        )
+        return [candidate.chunk for candidate in fused], trace
 
     async def _vector(
         self,

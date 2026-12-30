@@ -76,6 +76,34 @@ class Permission(StrEnum):
     #: Viewers therefore read conversations but do not start them.
     RAG_QUERY = "rag:query"
 
+    # Retrieval diagnostics (Phase 5c)
+    #: Reading how retrieval is configured and what it actually did -- the
+    #: chunk boundaries, the per-arm rankings, the fused scores. Owner-only
+    #: by construction: OWNER is granted ``frozenset(Permission)`` below and
+    #: this member is deliberately absent from every other role's set.
+    #:
+    #: Separate from RAG_READ because it exposes a different thing. RAG_READ
+    #: is "you may read this conversation"; this is "you may see the
+    #: machinery", including a probe that spends an embedding call without
+    #: producing an answer anyone asked for.
+    RAG_INSPECT = "rag:inspect"
+
+    # Requirement intelligence (Phase 6a)
+    #: Reading extracted requirements and their provenance.
+    REQUIREMENT_READ = "requirement:read"
+    #: Starting an extraction run. Separated from reading for the same
+    #: reason RAG_QUERY is separated from RAG_READ: a run reads every page
+    #: of every document in the project and makes model calls, so it spends
+    #: the organisation's money. Viewers read what was extracted; they do
+    #: not commission more of it.
+    REQUIREMENT_EXTRACT = "requirement:extract"
+    #: Approving, rejecting or editing a requirement. This is the human
+    #: checkpoint the platform turns on -- an approved requirement is what
+    #: later phases generate architecture and code from, so the authority to
+    #: grant that approval is its own permission rather than a side effect
+    #: of being able to read.
+    REQUIREMENT_REVIEW = "requirement:review"
+
     # LLM administration (Phase 10)
     LLM_CONFIGURE = "llm:configure"
 
@@ -102,6 +130,9 @@ ORG_ROLE_PERMISSIONS: dict[OrganizationRole, frozenset[Permission]] = {
             Permission.DOCUMENT_DELETE,
             Permission.RAG_READ,
             Permission.RAG_QUERY,
+            Permission.REQUIREMENT_READ,
+            Permission.REQUIREMENT_EXTRACT,
+            Permission.REQUIREMENT_REVIEW,
             Permission.LLM_CONFIGURE,
         }
     ),
@@ -115,6 +146,9 @@ ORG_ROLE_PERMISSIONS: dict[OrganizationRole, frozenset[Permission]] = {
             Permission.DOCUMENT_READ,
             Permission.RAG_READ,
             Permission.RAG_QUERY,
+            Permission.REQUIREMENT_READ,
+            Permission.REQUIREMENT_EXTRACT,
+            Permission.REQUIREMENT_REVIEW,
         }
     ),
     OrganizationRole.VIEWER: frozenset(
@@ -123,6 +157,7 @@ ORG_ROLE_PERMISSIONS: dict[OrganizationRole, frozenset[Permission]] = {
             Permission.PROJECT_READ,
             Permission.DOCUMENT_READ,
             Permission.RAG_READ,
+            Permission.REQUIREMENT_READ,
         }
     ),
 }
@@ -140,6 +175,9 @@ PROJECT_ROLE_PERMISSIONS: dict[ProjectRole, frozenset[Permission]] = {
             Permission.DOCUMENT_DELETE,
             Permission.RAG_READ,
             Permission.RAG_QUERY,
+            Permission.REQUIREMENT_READ,
+            Permission.REQUIREMENT_EXTRACT,
+            Permission.REQUIREMENT_REVIEW,
         }
     ),
     ProjectRole.CONTRIBUTOR: frozenset(
@@ -150,6 +188,9 @@ PROJECT_ROLE_PERMISSIONS: dict[ProjectRole, frozenset[Permission]] = {
             Permission.DOCUMENT_READ,
             Permission.RAG_READ,
             Permission.RAG_QUERY,
+            Permission.REQUIREMENT_READ,
+            Permission.REQUIREMENT_EXTRACT,
+            Permission.REQUIREMENT_REVIEW,
         }
     ),
     ProjectRole.VIEWER: frozenset(
@@ -157,6 +198,7 @@ PROJECT_ROLE_PERMISSIONS: dict[ProjectRole, frozenset[Permission]] = {
             Permission.PROJECT_READ,
             Permission.DOCUMENT_READ,
             Permission.RAG_READ,
+            Permission.REQUIREMENT_READ,
         }
     ),
 }
@@ -296,3 +338,77 @@ class CitationSupport(StrEnum):
 class MessageRole(StrEnum):
     USER = "user"
     ASSISTANT = "assistant"
+
+
+class RequirementRunStatus(StrEnum):
+    """Lifecycle of one extraction pass over a project's documents.
+
+    ``PARTIAL`` is the one worth explaining. A run reads several documents
+    and may call two agents; one document failing to yield anything, or one
+    agent failing outright, must not discard the requirements the rest of
+    the run grounded successfully. The run says so instead of claiming a
+    clean success or throwing the work away.
+    """
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    PARTIAL = "partial"
+    FAILED = "failed"
+
+
+class RequirementSource(StrEnum):
+    """Which engine produced a requirement.
+
+    Recorded per requirement and shown in the UI, because "a rule matched a
+    numbered line" and "a model read a paragraph and concluded this" deserve
+    different amounts of trust from a reviewer. ``BOTH`` means the two
+    engines independently produced the same statement, which is the
+    strongest signal available without a human looking.
+    """
+
+    RULE = "rule"
+    MODEL = "model"
+    BOTH = "both"
+
+
+class RequirementKind(StrEnum):
+    """What sort of requirement this is.
+
+    ``UNKNOWN`` exists so that classification can decline. A requirement
+    filed under the wrong kind is a requirement a reviewer will skim past,
+    so guessing is worse than abstaining -- the same reasoning that makes
+    ``CitationSupport.UNCHECKED`` an honest answer rather than a failure.
+    """
+
+    FUNCTIONAL = "functional"
+    NON_FUNCTIONAL = "non_functional"
+    BUSINESS_RULE = "business_rule"
+    CONSTRAINT = "constraint"
+    UNKNOWN = "unknown"
+
+
+class RequirementPriority(StrEnum):
+    """MoSCoW, plus an explicit refusal to guess."""
+
+    MUST = "must"
+    SHOULD = "should"
+    COULD = "could"
+    WONT = "wont"
+    UNKNOWN = "unknown"
+
+
+class RequirementStatus(StrEnum):
+    """Where a requirement stands with its human reviewer.
+
+    ``UNRESOLVED`` is the channel ``docs/AGENT_DESIGN.md`` requires on every
+    agent output, and it carries the one failure this system must never make
+    silently: something was noticed in the documents but could not be stated
+    as a grounded requirement. It is listed for a human to settle, not
+    dropped and not invented into a confident sentence.
+    """
+
+    PROPOSED = "proposed"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    UNRESOLVED = "unresolved"

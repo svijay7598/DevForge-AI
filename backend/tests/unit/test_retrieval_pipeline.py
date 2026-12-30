@@ -515,3 +515,137 @@ class TestRouting:
         assert outcome.attempts == 2
         assert outcome.query_class == "lexical"
         assert outcome.strategy == "hybrid-rrf+lexical"
+
+
+class TestTrace:
+    """The diagnostics probe reports what retrieval did, not a reconstruction.
+
+    The point of every test here is fidelity. A trace that *looks* right but
+    was assembled separately from the fused result would answer "why did it
+    cite that?" with a plausible lie, and the throwaway scripts this feature
+    replaced did exactly that.
+    """
+
+    async def test_explain_returns_the_same_outcome_as_retrieve(self) -> None:
+        """Same inputs, same answer. The probe adds working, not behaviour."""
+        lexical = FakeLexical(
+            fulltext={"refund window": [chunk(2)]},
+            fuzzy={"refund window": [chunk(3)]},
+        )
+        pipeline, _ = build(vector_hits={"refund window": [chunk(1)]}, lexical=lexical)
+        plain = await pipeline.retrieve(project_id=PROJECT, question="refund window")
+
+        lexical2 = FakeLexical(
+            fulltext={"refund window": [chunk(2)]},
+            fuzzy={"refund window": [chunk(3)]},
+        )
+        pipeline2, _ = build(vector_hits={"refund window": [chunk(1)]}, lexical=lexical2)
+        explained = await pipeline2.explain(project_id=PROJECT, question="refund window")
+
+        assert explained.outcome.strategy == plain.strategy
+        assert explained.outcome.grade == plain.grade
+        assert [c.chunk_index for c in explained.outcome.chunks] == [
+            c.chunk_index for c in plain.chunks
+        ]
+
+    async def test_the_trace_records_each_arm_separately(self) -> None:
+        lexical = FakeLexical(
+            fulltext={"refund window": [chunk(2)]},
+            fuzzy={"refund window": [chunk(3)]},
+        )
+        pipeline, _ = build(vector_hits={"refund window": [chunk(1)]}, lexical=lexical)
+
+        explanation = await pipeline.explain(project_id=PROJECT, question="refund window")
+
+        [trace] = explanation.passes
+        assert [h.chunk.chunk_index for h in trace.arms["vector"]] == [1]
+        assert [h.chunk.chunk_index for h in trace.arms["keyword"]] == [2]
+        assert [h.chunk.chunk_index for h in trace.arms["fuzzy"]] == [3]
+        assert [h.rank for h in trace.arms["vector"]] == [1]
+
+    async def test_an_arm_that_abstained_is_present_and_empty(self) -> None:
+        """Absent and empty mean different things to a reader.
+
+        An arm that returned nothing is evidence; an arm that never ran is a
+        configuration fact. Collapsing them would hide which one happened.
+        """
+        pipeline, _ = build(vector_hits={"refund window": [chunk(1)]})
+
+        explanation = await pipeline.explain(project_id=PROJECT, question="refund window")
+
+        [trace] = explanation.passes
+        assert trace.arms["keyword"] == []
+        assert trace.arms["fuzzy"] == []
+
+    async def test_the_fused_list_carries_the_arithmetic(self) -> None:
+        lexical = FakeLexical(fulltext={"refund window": [chunk(2), chunk(1)]})
+        pipeline, _ = build(vector_hits={"refund window": [chunk(1)]}, lexical=lexical)
+
+        explanation = await pipeline.explain(project_id=PROJECT, question="refund window")
+
+        [trace] = explanation.passes
+        top = trace.fused[0]
+        # Found by both arms, so both ranks are recorded and the score is
+        # their sum -- the number a reader needs to see to believe the order.
+        assert top.chunk.chunk_index == 1
+        assert top.ranks == {"vector": 1, "keyword": 2}
+        assert top.fused_score == pytest.approx(1 / 61 + 1 / 62)
+
+    async def test_the_trace_matches_the_order_actually_returned(self) -> None:
+        """The claim that makes the probe trustworthy."""
+        lexical = FakeLexical(fulltext={"q": [chunk(3), chunk(2)]})
+        pipeline, _ = build(vector_hits={"q": [chunk(2), chunk(1)]}, lexical=lexical)
+
+        explanation = await pipeline.explain(project_id=PROJECT, question="q")
+
+        [trace] = explanation.passes
+        assert [h.chunk.chunk_index for h in trace.fused] == [
+            c.chunk_index for c in explanation.outcome.chunks
+        ]
+
+    async def test_routing_weights_appear_in_the_trace(self) -> None:
+        question = "What does REQ-010 say?"
+        lexical = FakeLexical(fulltext={question: [chunk(1)]})
+        pipeline, _ = build(vector_hits={question: [chunk(2)]}, lexical=lexical)
+
+        explanation = await pipeline.explain(project_id=PROJECT, question=question)
+
+        [trace] = explanation.passes
+        assert trace.weights == {"keyword": 1.5}
+
+    async def test_a_conceptual_question_records_no_weights(self) -> None:
+        """Empty, not ``{"keyword": 1.0}``. Nothing was weighted."""
+        pipeline, _ = build(vector_hits={"how are refunds handled": [chunk(1)]})
+
+        explanation = await pipeline.explain(project_id=PROJECT, question="how are refunds handled")
+
+        assert explanation.passes[0].weights == {}
+
+    async def test_a_losing_retry_is_still_traced(self) -> None:
+        """The pass a reader most wants to see is the one that was discarded."""
+        pipeline, _ = build(
+            vector_hits={"wrdos": [chunk(1)], "words": [chunk(2)]},
+            grades={"wrdos": RetrievalGrade.WEAK, "words": RetrievalGrade.WEAK},
+            reformulator=ScriptedReformulator("words"),
+        )
+
+        explanation = await pipeline.explain(project_id=PROJECT, question="wrdos")
+
+        # The rewrite did not grade better, so it was dropped -- and the
+        # trace still shows it ran, which is the only way to see why.
+        assert explanation.outcome.query == "wrdos"
+        assert explanation.outcome.attempts == 1
+        assert [t.query for t in explanation.passes] == ["wrdos", "words"]
+
+    async def test_disabling_hybrid_records_no_fusion(self) -> None:
+        """Empty ``fused``, not the vector order dressed up as fused."""
+        pipeline, _ = build(
+            vector_hits={"refund window": [chunk(1)]},
+            retrieval_hybrid_enabled=False,
+        )
+
+        explanation = await pipeline.explain(project_id=PROJECT, question="refund window")
+
+        [trace] = explanation.passes
+        assert trace.fused == []
+        assert list(trace.arms) == ["vector"]

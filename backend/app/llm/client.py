@@ -33,7 +33,7 @@ from app.core.logging import get_logger
 from app.llm.errors import LlmConfigurationError
 from app.llm.providers.mock import MODEL_ID as MOCK_MODEL_ID
 from app.llm.providers.mock import MockChatModel
-from app.llm.roles import profile_for
+from app.llm.roles import RoleProfile, profile_for
 from app.models.enums import TaskRole
 
 logger = get_logger(__name__)
@@ -174,7 +174,7 @@ def get_chat_model(
         # provider's own constructor.
         options: dict[str, Any] = {
             "temperature": profile.temperature,
-            "max_tokens": min(profile.max_output_tokens, settings.llm_max_output_tokens),
+            "max_tokens": _output_budget(profile, settings),
             "timeout": settings.llm_request_timeout_seconds,
             "max_retries": settings.llm_max_retries,
             _CREDENTIAL_KWARGS[provider]: credential,
@@ -191,6 +191,25 @@ def get_chat_model(
         actual_provider=provider,
         actual_model=model_id,
     )
+
+
+def _output_budget(profile: RoleProfile, settings: Settings) -> int:
+    """How many tokens this role may produce.
+
+    The role's own budget, unless an operator has set a global ceiling.
+
+    Applied this way round deliberately. The ceiling used to be a populated
+    default and was applied as an unconditional ``min()``, so it quietly
+    overrode every role that asked for more: an extraction agent given 2048
+    was built with 1536 and returned a reply cut off mid-string. A truncated
+    JSON reply does not look like a budget problem from the outside — it
+    looks like a model that cannot follow a schema — which is why the
+    ceiling now has to be asked for.
+    """
+    ceiling = settings.llm_max_output_tokens
+    if ceiling > 0:
+        return min(profile.max_output_tokens, ceiling)
+    return profile.max_output_tokens
 
 
 def _credential_for(provider: str, settings: Settings) -> SecretStr | None:

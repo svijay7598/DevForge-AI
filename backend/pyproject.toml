@@ -299,3 +299,29 @@ forbidden_modules = [
     "app.storage",
 ]
 allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+# The rule engine is what makes requirement extraction work with no
+# credentials, no network and no provider. That claim is easy to make and
+# easy to break -- one convenient import of app.llm for a "small" helper and
+# the deterministic floor quietly acquires a dependency on a model. This
+# contract is the claim, checked.
+#
+# app.agents.requirements.merge is included because it is on the same path:
+# it combines rule output with agent output and runs whether or not a model
+# was configured.
+name = "C11: The requirement rule engine needs no model"
+type = "forbidden"
+source_modules = [
+    "app.agents.requirements.rules",
+    "app.agents.requirements.merge",
+]
+forbidden_modules = [
+    "app.llm",
+    "app.api",
+    "app.services",
+    "app.repositories",
+    "app.database",
+    "langchain_core",
+]
+allow_indirect_imports = true

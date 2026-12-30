@@ -16,6 +16,7 @@ needing a provider that is genuinely broken.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -89,6 +90,37 @@ _WHITESPACE = re.compile(r"\s+")
 #: a test asserts the two strings agree.
 INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
 
+#: Opens the schema block that :mod:`app.agents.structured` appends when a
+#: provider cannot do native structured output. Duplicated here rather than
+#: imported for the same reason ``INSUFFICIENT_EVIDENCE`` is: the provider
+#: layer must not depend on its callers (import contract C4), and a test
+#: asserts the two strings agree.
+_SCHEMA_BLOCK = re.compile(
+    r'<output_schema name="(?P<name>[^"]+)">\s*(?P<schema>\{.*?\})\s*</output_schema>',
+    re.DOTALL,
+)
+
+#: Page and quote regions in an agent prompt. The mock answers *from these*,
+#: so a requirement it "extracts" is genuinely present in the document --
+#: which is what lets the grounding check be exercised end to end with no
+#: network. A mock that invented plausible requirements would make the one
+#: guarantee this phase exists to provide untestable offline.
+_PAGE = re.compile(r"<page\s[^>]*>(?P<body>.*?)</page>", re.DOTALL)
+_QUOTE = re.compile(r"<quote>(?P<body>.*?)</quote>", re.DOTALL)
+
+#: Sentences carrying an obligation. The same convention the rule engine
+#: reads, deliberately: the mock stands in for a model reading prose, and
+#: the honest thing for a stand-in to find is what is unambiguously there.
+_OBLIGATION = re.compile(r"\b(shall|must)\b", re.IGNORECASE)
+
+#: Shortest quote the agent schemas accept. Mirrors
+#: ``app.agents.requirements.schemas.MIN_QUOTE_CHARS``.
+_MIN_QUOTE_CHARS = 20
+
+#: Cap on generated list entries, so a large document does not produce a
+#: reply larger than the prompt.
+_MAX_GENERATED = 12
+
 
 class MockChatModel(SimpleChatModel):
     """Deterministic, offline, and honest about being a stand-in.
@@ -122,6 +154,10 @@ class MockChatModel(SimpleChatModel):
     ) -> str:
         prompt = "\n\n".join(_as_text(message) for message in messages)
         self._maybe_fail(prompt)
+
+        schema_block = _SCHEMA_BLOCK.search(prompt)
+        if schema_block is not None:
+            return _structured_reply(schema_block, prompt)
 
         passages = _PASSAGE.findall(prompt)
         if passages:
@@ -214,3 +250,158 @@ def _select(body: str, wanted: set[str], *, max_sentences: int = 2) -> str:
 
     chosen = sorted(position for score, position in best if score > 0)
     return " ".join(sentences[position] for position in chosen).strip()
+
+
+# --------------------------------------------------------------- structured
+
+
+def _structured_reply(block: re.Match[str], prompt: str) -> str:
+    """Answer a schema block with JSON that satisfies it.
+
+    Built by walking the JSON Schema the caller supplied rather than by
+    recognising particular schema names. That is what keeps this honest as
+    agents are added: a new agent gets a valid reply without anyone
+    remembering to teach the mock about it, and the mock cannot drift away
+    from a schema it never knew.
+
+    Where the schema asks for a list of objects carrying a ``quote``, the
+    entries are built from obligations actually present in the prompt. So a
+    requirement the mock reports really is in the document, at the text it
+    quotes -- the property that lets grounding, merging and provenance all
+    be tested with no network.
+    """
+    try:
+        schema = json.loads(block.group("schema"))
+    except json.JSONDecodeError:
+        return "{}"
+
+    quotes = _obligations(prompt)
+    return json.dumps(_fill(schema, schema, quotes), sort_keys=True)
+
+
+def _obligations(prompt: str) -> list[str]:
+    """Sentences in the prompt's data region that state an obligation.
+
+    Prefers explicit ``<quote>`` regions when the prompt has them -- an
+    analysis prompt already carries the exact spans, and re-deriving them
+    would risk answering about text the caller did not ask about.
+    """
+    quoted = [body.strip() for body in _QUOTE.findall(prompt)]
+    if quoted:
+        return [quote for quote in quoted if len(quote) >= _MIN_QUOTE_CHARS][:_MAX_GENERATED]
+
+    found: list[str] = []
+    for body in _PAGE.findall(prompt):
+        for sentence in _SENTENCE_END.split(_WHITESPACE.sub(" ", body).strip()):
+            cleaned = sentence.strip()
+            matched = len(cleaned) >= _MIN_QUOTE_CHARS and _OBLIGATION.search(cleaned)
+            if matched and cleaned not in found:
+                found.append(cleaned)
+            if len(found) >= _MAX_GENERATED:
+                return found
+    return found
+
+
+def _fill(node: Any, root: dict[str, Any], quotes: list[str]) -> Any:
+    """One schema-valid value for ``node``."""
+    node = _resolve(node, root)
+
+    if "const" in node:
+        return node["const"]
+    if "enum" in node:
+        return _choose_enum(node["enum"])
+    if "anyOf" in node or "oneOf" in node:
+        return _fill_union(node.get("anyOf") or node["oneOf"], root, quotes)
+
+    kind = node.get("type")
+    if kind == "object":
+        return _fill_object(node, root, quotes)
+    if kind == "array":
+        return _fill_array(node, root, quotes)
+    if kind == "integer":
+        return int(node.get("minimum", 0))
+    if kind == "number":
+        return float(node.get("minimum", 0.0))
+    if kind == "boolean":
+        return False
+    if kind == "null":
+        return None
+    return _fill_string(node, quotes)
+
+
+def _resolve(node: Any, root: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(node, dict):
+        return {}
+    reference = node.get("$ref")
+    if isinstance(reference, str) and reference.startswith("#/$defs/"):
+        definitions = root.get("$defs", {})
+        resolved = definitions.get(reference.removeprefix("#/$defs/"))
+        if isinstance(resolved, dict):
+            return resolved
+    return node
+
+
+def _choose_enum(values: list[Any]) -> Any:
+    """Prefer an explicit "unknown" member.
+
+    Picking the first value would make the mock assert a classification it
+    has no basis for -- exactly the behaviour every prompt in this phase
+    tells a real model not to exhibit. Where a schema offers a way to
+    decline, the mock declines.
+    """
+    for candidate in values:
+        if isinstance(candidate, str) and candidate.lower() in {"unknown", "unresolved"}:
+            return candidate
+    return values[0] if values else None
+
+
+def _fill_union(options: list[Any], root: dict[str, Any], quotes: list[str]) -> Any:
+    """Optional fields answer ``null``; that is a fact, not a guess."""
+    for option in options:
+        if _resolve(option, root).get("type") == "null":
+            return None
+    return _fill(options[0], root, quotes) if options else None
+
+
+def _fill_object(node: dict[str, Any], root: dict[str, Any], quotes: list[str]) -> dict[str, Any]:
+    properties = node.get("properties", {})
+    if not isinstance(properties, dict):
+        return {}
+    return {
+        name: _fill(subschema, root, quotes)
+        for name, subschema in properties.items()
+        if isinstance(name, str)
+    }
+
+
+def _fill_array(node: dict[str, Any], root: dict[str, Any], quotes: list[str]) -> list[Any]:
+    items = _resolve(node.get("items", {}), root)
+    properties = items.get("properties", {})
+    if not (isinstance(properties, dict) and "quote" in properties):
+        # Nothing in the prompt corresponds to this list. An empty list is
+        # a valid answer and an honest one.
+        return []
+
+    limit = int(node.get("maxItems", _MAX_GENERATED))
+    entries: list[Any] = []
+    for quote in quotes[: min(limit, _MAX_GENERATED)]:
+        entry = _fill_object(items, root, quotes)
+        for name in ("quote", "statement", "note"):
+            if name in properties:
+                entry[name] = quote
+        if "reason" in properties:
+            entry["reason"] = "Reported by the offline stand-in provider."
+        entries.append(entry)
+    return entries
+
+
+def _fill_string(node: dict[str, Any], quotes: list[str]) -> str:
+    minimum = int(node.get("minLength", 0))
+    if minimum <= 0:
+        return ""
+    # A length floor exists so a field cannot be answered with something
+    # meaningless; satisfy it from real prompt text where there is any.
+    for quote in quotes:
+        if len(quote) >= minimum:
+            return quote
+    return "unspecified".ljust(minimum, ".")

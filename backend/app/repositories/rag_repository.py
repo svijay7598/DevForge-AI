@@ -52,6 +52,29 @@ class DocumentChunkRepository(TenantScopedRepository[DocumentChunk]):
         result = await self.session.execute(stmt)
         return int(result.scalar_one())
 
+    async def list_for_document(
+        self, document_id: uuid.UUID, *, limit: int = 200
+    ) -> Sequence[DocumentChunk]:
+        """A document's chunks in document order, for the diagnostics view.
+
+        Goes through :meth:`scoped`, so the organisation predicate sits on
+        the same statement as the ordering rather than being applied after
+        the fact -- the arrangement ADR-0008 requires, and the reason a
+        document id belonging to another tenant returns nothing at all.
+
+        Bounded because this returns full chunk *text*: a thousand-chunk
+        document would otherwise hand a browser several megabytes to render
+        in one go.
+        """
+        stmt = (
+            self.scoped()
+            .where(DocumentChunk.document_id == document_id)
+            .order_by(DocumentChunk.chunk_index)
+            .limit(limit)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalars().all()
+
 
 class RagConversationRepository(TenantScopedRepository[RagConversation]):
     model = RagConversation

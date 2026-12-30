@@ -118,7 +118,20 @@ class Settings(BaseSettings):
     llm_role_models: dict[str, str] = Field(default_factory=dict)
     llm_default_model: str = ""
     llm_temperature: float = 0.1
-    llm_max_output_tokens: int = 1536
+
+    #: Optional hard ceiling on output tokens, across every role. ``0``
+    #: means unset, which is the default: each role's own budget in
+    #: ``app/llm/roles.py`` governs.
+    #:
+    #: It used to default to 1536, and because it is applied as a ``min()``
+    #: that silently overrode five of the seven role budgets -- code
+    #: generation asked for 8192 and got 1536. The symptom was not an error
+    #: but a truncated reply: Gemini returned ``finish_reason: MAX_TOKENS``
+    #: mid-string and the extraction agent reported "the reply was not valid
+    #: JSON", which is true and tells nobody what happened. A cost guard is
+    #: worth having, but as something an operator switches on, not as a
+    #: default that makes the role table decorative.
+    llm_max_output_tokens: int = 0
 
     # ---- Embeddings ----
     embedding_backend: EmbeddingBackend = EmbeddingBackend.DETERMINISTIC

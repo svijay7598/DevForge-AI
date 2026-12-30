@@ -29,6 +29,9 @@ TENANT_TABLES = (
     "rag_citations",
     "rag_messages",
     "rag_conversations",
+    "requirement_evidence",
+    "requirements",
+    "requirement_runs",
     "document_chunks",
     "document_pages",
     "document_processing_jobs",
@@ -181,3 +184,22 @@ async def document_client(document_app):  # type: ignore[no-untyped-def]
     transport = ASGITransport(app=document_app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
+
+
+@pytest.fixture
+async def requirements_project(document_client):  # type: ignore[no-untyped-def]
+    """An organisation with one processed SRS, ready for an extraction run.
+
+    Shared by the requirements API tests and the worker tests, which both
+    need the same starting point and must not import fixtures from each
+    other to get it.
+    """
+    from tests.integration.helpers import create_project, register
+    from tests.integration.requirement_helpers import upload
+
+    account = await register(
+        document_client, email="owner@harrier.example.com", organization_name="Harrier"
+    )
+    created = await create_project(document_client, account, "Payments Platform")
+    await upload(document_client, account, created["id"])
+    return account, created["id"]

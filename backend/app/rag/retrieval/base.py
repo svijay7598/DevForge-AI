@@ -16,7 +16,7 @@ exists inside this package.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
@@ -104,6 +104,58 @@ class FusedCandidate:
         return tuple(sorted(self.ranks))
 
 
+@dataclass(frozen=True, slots=True)
+class ArmHit:
+    """One chunk as a single arm ranked it, before anything was fused."""
+
+    #: 1-based position within this arm's own result list.
+    rank: int
+    chunk: RetrievedChunk
+
+
+@dataclass(frozen=True, slots=True)
+class FusedHit:
+    """One chunk after fusion, with the arithmetic that put it there."""
+
+    rank: int
+    chunk: RetrievedChunk
+    fused_score: float
+    #: Arm name -> that arm's 1-based rank. An arm missing from this map did
+    #: not return the chunk at all, which is different from ranking it last.
+    ranks: Mapping[str, int]
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalTrace:
+    """What one pass through the arms actually did.
+
+    One pass, not one question: a reformulated retry is a second pass and
+    gets its own trace, because the whole point of looking is to see what
+    the rewrite changed.
+    """
+
+    query: str
+    #: Arm name -> its ranked hits. An arm that abstained is present with an
+    #: empty list; an arm that never ran is absent.
+    arms: Mapping[str, list[ArmHit]]
+    #: Weights fusion applied. Empty means every arm counted equally.
+    weights: Mapping[str, float]
+    #: Empty when hybrid retrieval is disabled and no fusion ran. That is
+    #: not the same as fusion running and finding nothing.
+    fused: list[FusedHit]
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalExplanation:
+    """An outcome plus the working that produced it."""
+
+    outcome: RetrievalOutcome
+    #: One per attempt, in order. The second exists only if the retry ran,
+    #: and its result may still have been discarded -- compare
+    #: ``outcome.query`` to each trace's ``query`` to see which was kept.
+    passes: list[RetrievalTrace]
+
+
 class Retriever(Protocol):
     """Finds passages worth answering a question from."""
 
@@ -115,6 +167,25 @@ class Retriever(Protocol):
         document_ids: Sequence[uuid.UUID] | None = None,
         top_k: int | None = None,
     ) -> RetrievalOutcome: ...
+
+
+class RetrievalExplainer(Protocol):
+    """Runs retrieval and reports how, for diagnostics.
+
+    Deliberately a separate protocol from :class:`Retriever` rather than an
+    optional argument on it. The answer path must not be able to ask for a
+    trace it does not need, and the diagnostics service must not be able to
+    reach anything else on the pipeline.
+    """
+
+    async def explain(
+        self,
+        *,
+        project_id: uuid.UUID,
+        question: str,
+        document_ids: Sequence[uuid.UUID] | None = None,
+        top_k: int | None = None,
+    ) -> RetrievalExplanation: ...
 
 
 class RetrievalGrader(Protocol):

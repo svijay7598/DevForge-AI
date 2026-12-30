@@ -26,6 +26,11 @@ from app.models.enums import (
     ProjectRole,
     ProjectStatus,
     RagAnswerStatus,
+    RequirementKind,
+    RequirementPriority,
+    RequirementRunStatus,
+    RequirementSource,
+    RequirementStatus,
     TaskRole,
 )
 from app.models.identity import (
@@ -42,6 +47,11 @@ from app.models.rag import (
     RagCitation,
     RagConversation,
     RagMessage,
+)
+from app.models.requirement import (
+    Requirement,
+    RequirementEvidence,
+    RequirementRun,
 )
 
 __all__ = [
@@ -75,6 +85,14 @@ __all__ = [
     "RagConversation",
     "RagMessage",
     "RefreshToken",
+    "Requirement",
+    "RequirementEvidence",
+    "RequirementKind",
+    "RequirementPriority",
+    "RequirementRun",
+    "RequirementRunStatus",
+    "RequirementSource",
+    "RequirementStatus",
     "TaskRole",
     "User",
 ]
