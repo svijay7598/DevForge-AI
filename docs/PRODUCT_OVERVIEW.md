@@ -66,9 +66,16 @@ sandbox with no network, capped CPU/memory/time and a non-privileged user.
 
 ## What success looks like
 
-The first end-to-end milestone (Phase 4): upload an SRS PDF, ask a question
-about it, and get an answer with correct citations including the source page —
-with the retrieval scoped to that project and nothing else.
+The first end-to-end milestone (Phase 4) is **reached**: upload an SRS PDF,
+ask a question about it, and get an answer with correct citations including
+the source page — with the retrieval scoped to that project and nothing else.
+
+Two things about that sentence are deliberate. "Including the source page"
+means the page *and* how much that page number can be trusted, because the
+three formats we accept have three different relationships with the idea of a
+page. And "scoped to that project" is a correctness property enforced in the
+SQL, not an expectation of the retrieval layer: a second organisation asking
+the same question of its own project retrieves nothing at all.
 
 ## Explicit non-goals
 

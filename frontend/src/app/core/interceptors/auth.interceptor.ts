@@ -1,27 +1,58 @@
-import { HttpInterceptorFn } from '@angular/common/http';
+import {
+  HttpErrorResponse,
+  HttpInterceptorFn,
+  HttpRequest,
+} from '@angular/common/http';
+import { inject } from '@angular/core';
+import { catchError, switchMap, throwError } from 'rxjs';
+
+import { AuthService } from '@core/services/auth.service';
+
+/** Endpoints that mint or rotate tokens; never retried with a refresh. */
+const AUTH_ENDPOINT = '/api/v1/auth/';
+
+function withToken(req: HttpRequest<unknown>, token: string) {
+  return req.clone({ setHeaders: { Authorization: `Bearer ${token}` } });
+}
 
 /**
- * Attaches the bearer token to API calls.
+ * Attaches the bearer token, and transparently recovers from one expiry.
  *
- * Phase 1 has no authentication, so this is deliberately a pass-through: the
- * interceptor chain is wired now so that Phase 2 only has to fill in the token
- * lookup rather than restructure the HTTP stack.
+ * Two rules keep this from misbehaving:
  *
- * The token is only ever attached to same-origin /api URLs — never to a
- * third-party host.
+ * 1. The token goes only on same-origin `/api` URLs. A request to a third
+ *    party must never carry our credentials.
+ * 2. A 401 from `/api/v1/auth/*` is never retried. Those endpoints are how a
+ *    refresh happens, so retrying one would re-enter the refresh that is
+ *    already failing. `AuthService.refreshAccessToken` is single-flight, so
+ *    N requests failing at once cause exactly one refresh call.
  */
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   if (!req.url.startsWith('/api')) {
     return next(req);
   }
 
-  // Phase 2: const token = inject(AuthService).token();
-  const token: string | null = null;
-  if (!token) {
-    return next(req);
-  }
+  const auth = inject(AuthService);
+  const token = auth.token();
+  const outgoing = token ? withToken(req, token) : req;
 
-  return next(
-    req.clone({ setHeaders: { Authorization: `Bearer ${token}` } }),
+  return next(outgoing).pipe(
+    catchError((error: unknown) => {
+      const isUnauthorized =
+        error instanceof HttpErrorResponse && error.status === 401;
+      const isRetryable =
+        isUnauthorized &&
+        !req.url.includes(AUTH_ENDPOINT) &&
+        auth.hasRefreshToken();
+
+      if (!isRetryable) {
+        return throwError(() => error);
+      }
+
+      return auth.refreshAccessToken().pipe(
+        switchMap((fresh) => next(withToken(req, fresh))),
+        catchError(() => throwError(() => error)),
+      );
+    }),
   );
 };

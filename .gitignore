@@ -35,6 +35,8 @@ Thumbs.db
 # ---- Local data ----
 /data/
 /storage/
+# Uploaded document bytes. Never committed: they are customer content.
+backend/storage/
 *.sqlite3
 
 # Claude Code local overrides (may contain machine-specific paths)

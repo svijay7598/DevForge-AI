@@ -1,4 +1,4 @@
-	@node scripts/check-node.mjs# DevForge AI — developer entry points.
+# DevForge AI — developer entry points.
 # Windows users without `make` can use the identical make.ps1 / make.cmd.
 
 PY := backend/.venv/Scripts/python.exe

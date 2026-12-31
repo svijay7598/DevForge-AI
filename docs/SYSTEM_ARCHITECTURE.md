@@ -52,9 +52,15 @@ convention a reviewer has to remember.
 | C2 | `agents` must not import `repositories` or `database` | Agents reach data through tools/services, so persistence cannot be driven by a model's output path |
 | C3 | `services` must not import `agents`, `llm`, `tools`, `orchestrator`, `langchain_core` or `langgraph` | **The most valuable rule.** Business logic stays runnable with no credentials, no network and no model. Its tests are fast and deterministic |
 | C4 | `llm` must not import `agents`, `orchestrator` or `api` | The model router stays independent of who calls it, so it can be tested and replaced in isolation |
+| C5 | `storage` must not import `api`, `services`, `repositories`, `database` or `models` | Storage knows bytes and keys, not documents or permissions, so swapping local for S3 is one class rather than an audit |
+| C6 | `rag.extraction` must not import `api`, `services`, `repositories`, `database` or `storage` | Extraction is pure functions over bytes, testable against real fixture files with nothing else running |
+| C7 | `vectorstore` must not import `api`, `services`, `repositories`, `orchestrator` or `llm` | Keeps "the tenant filter is a `WHERE` clause" a property of one module rather than a habit every caller must keep |
+| C8 | `rag.answering` must not import `api`, `repositories`, `database` or `storage` | The answer path reads untrusted document text; it must not be able to write anything, so a successful injection has nowhere to go |
 
-C3 is what makes the Phase 1 test suite possible: 49 backend unit tests run in
-about a second with nothing but Python.
+C3 is what makes the test suite possible: at Phase 4 the whole RAG path —
+authorisation, tenant isolation, retrieval and citation recording — is
+exercised with no credentials and no network, because the model call sits
+behind an interface the service layer depends on and the API layer injects.
 
 ## 3. Request flow
 
@@ -79,10 +85,16 @@ Deliberately separate from the business stack:
   output Pydantic schema, loads its prompt from a versioned `.md` file, runs a
   bounded tool loop and **returns** failures rather than raising, so one agent
   failing escalates to a human instead of aborting the workflow.
-- **`llm/`** — provider registry, capability-aware router, fallback with a
-  recorded reason, retry policy, circuit breaker and usage/cost metering.
-- **`rag/`** — ingestion, extraction (page numbers preserved), chunking,
-  embeddings, retrieval, reranking and citation validation.
+- **`llm/`** — role-based model selection, the deterministic mock provider
+  and usage capture shipped in Phase 4; the provider registry,
+  capability-aware router, fallback with a recorded reason, retry policy and
+  circuit breaker grow behind the same `get_chat_model(role)` signature in
+  Phase 10. No model identifier is ever written in Python (ADR-0004).
+- **`rag/`** — extraction (page numbers preserved), chunking with page
+  spans, a pluggable embedding layer and grounded answer generation. Hybrid
+  search, reranking and citation-content validation arrive in Phase 5.
+- **`vectorstore/`** — pgvector similarity search with the tenant filter in
+  the `WHERE` clause and HNSW scan parameters set per transaction.
 - **`tools/` and `mcp/`** — the only paths by which an agent touches the
   outside world, both behind explicit allow-lists.
 

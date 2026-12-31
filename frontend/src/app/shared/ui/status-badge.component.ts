@@ -8,7 +8,7 @@ import { ComponentStatus } from '@models/health.models';
   template: `
     <span class="badge" [attr.data-status]="status()">
       <span class="dot" aria-hidden="true"></span>
-      <span>{{ label() }}</span>
+      <span>{{ text() }}</span>
     </span>
   `,
   styles: [
@@ -43,7 +43,20 @@ import { ComponentStatus } from '@models/health.models';
 export class StatusBadgeComponent {
   readonly status = input.required<ComponentStatus>();
 
-  protected readonly label = computed(() => {
+  /**
+   * Overrides the default wording.
+   *
+   * The three statuses are a shared visual vocabulary (green / amber / grey),
+   * but the words differ by domain: a service is "Operational", a project is
+   * "active". Callers outside health monitoring supply their own label.
+   */
+  readonly label = input<string | null>(null);
+
+  protected readonly text = computed(() => {
+    const override = this.label();
+    if (override !== null) {
+      return override;
+    }
     switch (this.status()) {
       case 'ok':
         return 'Operational';

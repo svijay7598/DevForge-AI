@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from app.core.config import AppEnv, get_settings
+from app.core.config import AppEnv, Settings, get_settings, validate_runtime_settings
 
 
 class TestCorsOrigins:
@@ -83,3 +83,100 @@ class TestConfiguredProviders:
 class TestCaching:
     def test_get_settings_is_cached(self) -> None:
         assert get_settings() is get_settings()
+
+
+class TestPhase4Settings:
+    """Guards added with retrieval, and the blank-value case."""
+
+    def test_production_refuses_the_offline_embedder(self, make_settings) -> None:
+        # It matches wording, not meaning. Shipping it would mean citations
+        # that look confident and were retrieved by coincidence.
+        settings = make_settings(
+            APP_ENV="production",
+            EMBEDDING_BACKEND="deterministic",
+            JWT_SECRET="x" * 48,
+            DEVFORGE_MASTER_KEY="y" * 48,
+            CORS_ORIGINS="https://app.test",
+        )
+        problems = validate_runtime_settings(settings)
+        assert any("EMBEDDING_BACKEND" in problem for problem in problems)
+
+    def test_production_accepts_the_real_embedder(self, make_settings) -> None:
+        settings = make_settings(
+            APP_ENV="production",
+            EMBEDDING_BACKEND="sentence-transformers",
+            JWT_SECRET="x" * 48,
+            DEVFORGE_MASTER_KEY="y" * 48,
+            CORS_ORIGINS="https://app.test",
+        )
+        problems = validate_runtime_settings(settings)
+        assert not any("EMBEDDING_BACKEND" in problem for problem in problems)
+
+    def test_production_accepts_the_azure_embedder(self, make_settings) -> None:
+        settings = make_settings(
+            APP_ENV="production",
+            EMBEDDING_BACKEND="azure-openai",
+            AZURE_OPENAI_ENDPOINT="https://example.openai.azure.com",
+            AZURE_OPENAI_API_KEY="test-key",
+            AZURE_OPENAI_EMBEDDING_DEPLOYMENT="embed",
+            JWT_SECRET="x" * 48,
+            DEVFORGE_MASTER_KEY="y" * 48,
+            CORS_ORIGINS="https://app.test",
+        )
+        problems = validate_runtime_settings(settings)
+        assert not any("EMBEDDING_BACKEND" in problem for problem in problems)
+
+    def test_azure_without_credentials_is_refused_in_every_environment(self, make_settings) -> None:
+        """Not a production-only check.
+
+        A backend selected without its credentials has no safe degraded mode:
+        falling back to another embedder would silently change the vector
+        space, and starting anyway just moves the failure to the first
+        document ingested, far from the setting that caused it.
+        """
+        settings = make_settings(
+            APP_ENV="development",
+            EMBEDDING_BACKEND="azure-openai",
+            AZURE_OPENAI_ENDPOINT="https://example.openai.azure.com",
+            JWT_SECRET="x" * 48,
+        )
+        problems = validate_runtime_settings(settings)
+        missing = [problem for problem in problems if "AZURE_OPENAI_API_KEY" in problem]
+        assert missing, problems
+        assert "AZURE_OPENAI_EMBEDDING_DEPLOYMENT" in missing[0]
+        assert "AZURE_OPENAI_ENDPOINT" not in missing[0]
+
+    def test_overlap_at_or_above_chunk_size_is_refused_everywhere(self, make_settings) -> None:
+        # Each window would start at or before the previous one, and the
+        # splitter would never terminate.
+        settings = make_settings(CHUNK_SIZE_CHARS="400", CHUNK_OVERLAP_CHARS="400")
+        problems = validate_runtime_settings(settings)
+        assert any("CHUNK_OVERLAP_CHARS" in problem for problem in problems)
+
+    def test_a_blank_distance_override_means_use_the_embedder_default(self, make_settings) -> None:
+        # An empty value in a .env is commonplace; dying on one would be a
+        # confusing way to fail, and "absent" already has a meaning here.
+        settings = make_settings(RETRIEVAL_MAX_DISTANCE="")
+        assert settings.retrieval_max_distance is None
+
+    def test_a_real_distance_override_is_honoured(self, make_settings) -> None:
+        settings = make_settings(RETRIEVAL_MAX_DISTANCE="0.42")
+        assert settings.retrieval_max_distance == 0.42
+
+    def test_role_models_parse_from_json_in_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Read through the environment, not through init kwargs.
+
+        pydantic-settings JSON-decodes a complex field only when it comes
+        from an environment source. Passing the same string as a keyword
+        argument fails — which is a property of the library, and the reason
+        this test does not use the ``make_settings`` factory.
+        """
+        monkeypatch.setenv("LLM_ROLE_MODELS", '{"rag_answer": "google_genai:some-model"}')
+        settings = Settings(_env_file=None)
+        assert settings.llm_role_models == {"rag_answer": "google_genai:some-model"}
+
+    def test_an_empty_role_map_is_accepted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("LLM_ROLE_MODELS", "{}")
+        assert Settings(_env_file=None).llm_role_models == {}

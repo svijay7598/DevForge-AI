@@ -47,6 +47,14 @@ services:
       # Container-internal addresses override whatever .env has for host use.
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-devforge}:${POSTGRES_PASSWORD:-devforge}@postgres:5432/${POSTGRES_DB:-devforge}
       REDIS_URL: redis://redis:6379/0
+      UPLOAD_STORAGE_PATH: /var/lib/devforge/documents
+    volumes:
+      # Uploaded bytes must be reachable from *both* the API that writes
+      # them and the worker that extracts them. Without a shared volume the
+      # worker would look in its own empty filesystem and fail every
+      # document. A named volume also keeps them outside the image, so a
+      # rebuild does not discard a tenant's uploads.
+      - documents:/var/lib/devforge/documents
     ports:
       - "8000:8000"
     depends_on:
@@ -61,24 +69,56 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: devforge-worker
-    command: ["taskiq", "worker", "app.workers.broker:broker", "--workers", "1"]
+    # Task modules are named explicitly: taskiq imports only the broker
+    # module otherwise, and "documents.process" would never register.
+    command:
+      [
+        "taskiq",
+        "worker",
+        "app.workers.broker:broker",
+        "app.workers.document_tasks",
+        "app.workers.requirement_tasks",
+        "app.workers.analysis_tasks",
+        "--workers",
+        "1",
+      ]
     # The image healthcheck probes the HTTP port, which the worker does not
-    # serve. Replace it with the dependency the worker actually needs.
+    # serve.
+    #
+    # Pinging Redis is not enough either: that only proves Redis is up, which
+    # stays true while the worker itself is crash-looping. It reported healthy
+    # through 655 consecutive worker deaths. Round-trip a real task instead --
+    # that is the only thing that proves this container is consuming.
     healthcheck:
       test:
         - CMD
         - python
         - -c
-        - "import asyncio,redis.asyncio as r,os; asyncio.run(r.from_url(os.environ['REDIS_URL']).ping())"
-      interval: 20s
-      timeout: 5s
-      start_period: 15s
-      retries: 5
+        - |
+          import asyncio
+          from app.workers.broker import broker, ping
+          async def main():
+              await broker.startup()
+              try:
+                  task = await ping.kiq()
+                  result = await task.wait_result(timeout=12, check_interval=0.3)
+              finally:
+                  await broker.shutdown()
+              assert result.return_value == "pong", result
+          asyncio.run(main())
+      interval: 30s
+      timeout: 20s
+      start_period: 20s
+      retries: 3
     env_file:
       - .env
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-devforge}:${POSTGRES_PASSWORD:-devforge}@postgres:5432/${POSTGRES_DB:-devforge}
       REDIS_URL: redis://redis:6379/0
+      UPLOAD_STORAGE_PATH: /var/lib/devforge/documents
+    volumes:
+      # The same volume the API writes to; see the note on the api service.
+      - documents:/var/lib/devforge/documents
     depends_on:
       postgres:
         condition: service_healthy
@@ -100,3 +140,4 @@ services:
 volumes:
   pgdata:
   redisdata:
+  documents:

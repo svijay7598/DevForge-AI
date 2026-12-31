@@ -31,14 +31,49 @@ dependencies = [
     "pyjwt[crypto]>=2.15",
     "cryptography>=51.0",
     "pyyaml>=6.0",
-    "tenacity>=9.2",
+    # Upper bound is not ours: google-genai (via langchain-google-genai)
+    # requires tenacity<9.2.0. Pinning below it keeps one resolver
+    # solution rather than an unsatisfiable graph.
+    "tenacity>=8.5,<9.2",
+    "pwdlib[argon2]>=0.4.2",
 
     # ---- Cache / workers ----
     "redis>=8.2,<9",
     "taskiq>=0.13",
     "taskiq-redis>=1.2",
+
+    # ---- Document extraction ----
+    # PyMuPDF gives per-page text, which is what makes a citation
+    # verifiable later. python-docx has no concept of a page; see
+    # docs/adr/0009 for how that is handled honestly rather than faked.
+    # Pinned below 2.x deliberately: PyMuPDF 2 hard-depends on
+    # pymupdf-layout -> onnxruntime, numpy and protobuf, which is a few
+    # hundred MB of ML runtime we do not use. Per-page text extraction is
+    # all Phase 3 needs. Revisit if a later phase wants layout analysis.
+    "pymupdf>=1.26,<2",
+    "python-docx>=1.2",
+
+    # ---- LLM ----
+    # Native LangChain provider packages build the BaseChatModel the agents
+    # use; litellm arrives in Phase 10 as a *metadata* library for pricing
+    # and token counting, never as the call path. See docs/adr/0005.
+    # `init_chat_model` lives in `langchain.chat_models` as of LangChain 1.7
+    # — verified, not assumed, because the plan flagged it as an unknown.
+    "langchain>=1.7,<2",
+    "langchain-core>=1.9,<2",
+    "langchain-google-genai>=4.6,<5",
 ]
 
+# Local embeddings are deliberately NOT declared here.
+#
+# `sentence-transformers` requires torch, and PyPI's Linux torch wheel pulls
+# seventeen NVIDIA CUDA packages — several gigabytes of GPU runtime into an
+# image that will never see a GPU. Declaring it as an extra would put all of
+# that in `uv.lock`, because uv resolves every extra when it locks.
+#
+# The CPU-only wheels live on a separate index (download.pytorch.org), so
+# they are pinned in `requirements-embeddings.txt` and installed by an
+# optional Docker build stage instead. See docs/adr/0010.
 [project.optional-dependencies]
 dev = [
     "pytest>=8.4",
@@ -49,6 +84,7 @@ dev = [
     "import-linter>=2.18",
     "types-pyyaml>=6.0",
     "asgi-lifespan>=2.1",
+    "freezegun>=1.5",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -161,4 +197,131 @@ name = "C4: LLM layer is independent of its callers"
 type = "forbidden"
 source_modules = ["app.llm"]
 forbidden_modules = ["app.agents", "app.orchestrator", "app.api"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+# Storage is a leaf. It knows about bytes and keys, not about documents,
+# users or permissions — which is what makes swapping the local backend for
+# S3 a one-class change rather than an audit of the whole upload path.
+name = "C5: Storage is a leaf"
+type = "forbidden"
+source_modules = ["app.storage"]
+forbidden_modules = [
+    "app.api",
+    "app.services",
+    "app.repositories",
+    "app.database",
+    "app.models",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+# Extraction is pure functions over bytes. No database, no network, no LLM —
+# which is what lets it be tested against real fixture files with nothing
+# else running.
+name = "C6: Extraction touches no infrastructure"
+type = "forbidden"
+source_modules = ["app.rag.extraction"]
+forbidden_modules = [
+    "app.api",
+    "app.services",
+    "app.repositories",
+    "app.database",
+    "app.storage",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+# Similarity search knows about vectors and tenancy, not about who is
+# asking. Keeping it below the service layer is what makes "the tenant
+# filter is a WHERE clause" a property of one small module rather than a
+# habit every caller has to keep.
+name = "C7: Vector store is a leaf"
+type = "forbidden"
+source_modules = ["app.vectorstore"]
+forbidden_modules = [
+    "app.api",
+    "app.services",
+    "app.repositories",
+    "app.orchestrator",
+    "app.llm",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+# Validation judges an answer that already exists. It reads untrusted
+# document text -- the optional model validator feeds passages to a model --
+# and it decides whether a citation is trustworthy, which makes it the worst
+# place in the system for a write to hide. It may use app.llm, like C8 and
+# C9, and nothing that can reach the request or the database.
+name = "C10: Citation validation is a leaf"
+type = "forbidden"
+source_modules = ["app.rag.validation"]
+forbidden_modules = [
+    "app.api",
+    "app.services",
+    "app.repositories",
+    "app.database",
+    "app.storage",
+    "app.orchestrator",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+# Retrieval reads the corpus and ranks it. Like generation, it sees untrusted
+# document text -- the optional reranker feeds that text to a model -- so it
+# must not be able to write anything or reach back into the request. It may
+# use app.llm and app.vectorstore, which is how C8 treats answering.
+name = "C9: Retrieval is a leaf"
+type = "forbidden"
+source_modules = ["app.rag.retrieval"]
+forbidden_modules = [
+    "app.api",
+    "app.services",
+    "app.repositories",
+    "app.database",
+    "app.storage",
+    "app.orchestrator",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+# Generation reads passages and returns text. It must never be able to
+# write anything: an answer path that can reach the database is an answer
+# path where a prompt injection has somewhere to go.
+name = "C8: Answer generation touches no persistence"
+type = "forbidden"
+source_modules = ["app.rag.answering"]
+forbidden_modules = [
+    "app.api",
+    "app.repositories",
+    "app.database",
+    "app.storage",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+# The rule engine is what makes requirement extraction work with no
+# credentials, no network and no provider. That claim is easy to make and
+# easy to break -- one convenient import of app.llm for a "small" helper and
+# the deterministic floor quietly acquires a dependency on a model. This
+# contract is the claim, checked.
+#
+# app.agents.requirements.merge is included because it is on the same path:
+# it combines rule output with agent output and runs whether or not a model
+# was configured.
+name = "C11: The requirement rule engine needs no model"
+type = "forbidden"
+source_modules = [
+    "app.agents.requirements.rules",
+    "app.agents.requirements.merge",
+]
+forbidden_modules = [
+    "app.llm",
+    "app.api",
+    "app.services",
+    "app.repositories",
+    "app.database",
+    "langchain_core",
+]
 allow_indirect_imports = true

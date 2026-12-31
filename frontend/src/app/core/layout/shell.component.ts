@@ -1,13 +1,28 @@
-import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 
+import { AuthService } from '@core/services/auth.service';
 import { ThemeService } from '@core/services/theme.service';
-import { ToastHostComponent } from '@shared/ui/toast-host.component';
+import { RAG_INSPECT } from '@models/diagnostics.models';
+import { REQUIREMENT_READ } from '@models/requirements.models';
 
 interface NavItem {
   readonly path: string;
   readonly label: string;
   readonly phase: number;
+  /**
+   * When set, the item appears only if the server granted this permission.
+   * Gating by permission rather than by phase because such an item is not
+   * "not built yet" for most users — it is built and not theirs, and
+   * showing it disabled would advertise a page they cannot open.
+   */
+  readonly permission?: string;
 }
 
 /**
@@ -21,7 +36,7 @@ interface NavItem {
 @Component({
   selector: 'df-shell',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, ToastHostComponent],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive],
   template: `
     <div class="layout">
       <aside class="sidebar" [class.collapsed]="collapsed()">
@@ -37,9 +52,9 @@ interface NavItem {
 
         <nav aria-label="Main">
           <ul>
-            @for (item of navItems; track item.path) {
+            @for (item of visibleNavItems(); track item.path) {
               <li>
-                @if (item.phase <= currentPhase) {
+                @if (isAvailable(item)) {
                   <a
                     [routerLink]="item.path"
                     routerLinkActive="active"
@@ -73,6 +88,26 @@ interface NavItem {
             ☰
           </button>
           <div class="spacer"></div>
+
+          @if (auth.user(); as user) {
+            <div class="account">
+              <span class="who">
+                <strong>{{ user.full_name }}</strong>
+                @if (auth.activeOrganization(); as org) {
+                  <small>{{ org.name }} · {{ org.role }}</small>
+                }
+              </span>
+              <button
+                type="button"
+                class="df-btn"
+                (click)="signOut()"
+                [disabled]="signingOut()"
+              >
+                {{ signingOut() ? 'Signing out…' : 'Sign out' }}
+              </button>
+            </div>
+          }
+
           <button
             type="button"
             class="df-btn"
@@ -87,8 +122,6 @@ interface NavItem {
           <router-outlet />
         </main>
       </div>
-
-      <df-toast-host />
     </div>
   `,
   styles: [
@@ -140,6 +173,11 @@ interface NavItem {
         background: var(--surface-1);
       }
       .spacer { flex: 1; }
+      .account { display: flex; align-items: center; gap: 0.7rem; }
+      .who { display: flex; flex-direction: column; line-height: 1.2; text-align: right; }
+      .who strong { font-size: 0.84rem; }
+      .who small { color: var(--text-3); font-size: 0.72rem; text-transform: capitalize; }
+      @media (max-width: 620px) { .who { display: none; } }
       .content { padding: 1.4rem 1.6rem; flex: 1; }
       @media (max-width: 760px) {
         .sidebar { width: 68px; }
@@ -149,19 +187,58 @@ interface NavItem {
   ],
 })
 export class ShellComponent {
+  protected readonly auth = inject(AuthService);
   protected readonly theme = inject(ThemeService);
   protected readonly collapsed = signal(false);
 
   /** Raise as each phase lands; nav items at or below this are enabled. */
-  protected readonly currentPhase = 1;
+  protected readonly currentPhase = 4;
+
+  /**
+   * Items the current user should see at all.
+   *
+   * A permission-gated item is hidden outright rather than shown disabled.
+   * The disabled treatment means "not built yet", which would be a lie here
+   * — it is built, and it is not theirs — and it would advertise a page
+   * they cannot open.
+   */
+  protected readonly visibleNavItems = computed(() =>
+    this.navItems.filter(
+      (item) => !item.permission || this.auth.can(item.permission),
+    ),
+  );
+
+  /**
+   * Link, or greyed-out placeholder?
+   *
+   * A permission-gated item has already passed the filter above, so holding
+   * the permission is what makes it available — it exists today regardless
+   * of which phase the rest of the sidebar is waiting on.
+   */
+  protected isAvailable(item: NavItem): boolean {
+    return item.permission
+      ? this.auth.can(item.permission)
+      : item.phase <= this.currentPhase;
+  }
 
   protected readonly navItems: readonly NavItem[] = [
     { path: '/dashboard', label: 'Dashboard', phase: 1 },
     { path: '/projects', label: 'Projects', phase: 2 },
     { path: '/documents', label: 'Documents', phase: 3 },
-    { path: '/knowledge-base', label: 'Knowledge Base', phase: 4 },
-    { path: '/rag-chat', label: 'RAG Chat', phase: 5 },
-    { path: '/requirements', label: 'Requirements', phase: 6 },
+    { path: '/chat', label: 'Ask Documents', phase: 4 },
+    {
+      path: '/rag-pipeline',
+      label: 'RAG Pipeline',
+      phase: 5,
+      permission: RAG_INSPECT,
+    },
+    { path: '/agentic-rag', label: 'Agentic Retrieval', phase: 5 },
+    {
+      path: '/requirements',
+      label: 'Requirements',
+      phase: 6,
+      permission: REQUIREMENT_READ,
+    },
     { path: '/agents', label: 'AI Agents', phase: 7 },
     { path: '/workflows', label: 'Workflows', phase: 7 },
     { path: '/architecture', label: 'Architecture', phase: 8 },
@@ -172,6 +249,17 @@ export class ShellComponent {
     { path: '/llm-configuration', label: 'LLM Configuration', phase: 10 },
     { path: '/analytics', label: 'Analytics', phase: 11 },
   ];
+
+  protected readonly signingOut = signal(false);
+
+  protected async signOut(): Promise<void> {
+    this.signingOut.set(true);
+    try {
+      await this.auth.logout();
+    } finally {
+      this.signingOut.set(false);
+    }
+  }
 
   protected toggleSidebar(): void {
     this.collapsed.update((v) => !v);

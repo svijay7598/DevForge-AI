@@ -1,0 +1,19 @@
+# Local embedding model runtime — installed only when the image is built
+# with --build-arg WITH_EMBEDDINGS=true.
+#
+# Kept out of pyproject.toml and uv.lock on purpose. `uv lock` resolves every
+# declared extra, and PyPI's Linux `torch` wheel depends on seventeen NVIDIA
+# CUDA packages. Pinning the CPU-only build from PyTorch's own index keeps
+# several gigabytes of GPU runtime out of an image that will never have a GPU.
+#
+# This index is a second source of supply, so the versions here are exact
+# rather than ranges: `uv.lock` cannot vouch for them.
+#
+# See docs/adr/0010 for the whole trade-off, including what breaks on a
+# network that cannot reach download.pytorch.org or huggingface.co.
+
+--index-url https://download.pytorch.org/whl/cpu
+--extra-index-url https://pypi.org/simple
+
+torch==2.16.0+cpu
+sentence-transformers==5.1.2
