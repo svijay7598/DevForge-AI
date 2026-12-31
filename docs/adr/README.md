@@ -21,3 +21,4 @@ decision, consequences — including the bad ones.
 | [0014](0014-citation-support-is-checked.md) | A citation is checked, not assumed | Accepted |
 | [0015](0015-owner-only-retrieval-diagnostics.md) | Retrieval explains itself, to the owner | Accepted |
 | [0016](0016-a-requirement-is-grounded-or-unresolved.md) | A requirement is grounded, or it is unresolved | Accepted |
+| [0017](0017-a-finding-is-anchored-or-it-is-not-a-finding.md) | A finding is anchored, or it is not a finding | Accepted |

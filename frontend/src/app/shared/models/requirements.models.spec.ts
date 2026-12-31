@@ -5,12 +5,14 @@ import {
   ExtractionRun,
   Requirement,
   canApprove,
+  isHumanSourced,
   isUnresolved,
   kindLabel,
   pageLabel,
   runIsPending,
   runSummary,
   sourceLabel,
+  wasCarriedForward,
   wasEdited,
 } from "./requirements.models";
 
@@ -43,6 +45,7 @@ function requirement(overrides: Partial<Requirement> = {}): Requirement {
     unresolved_reason: null,
     reviewed_at: null,
     review_note: null,
+    carried_from_id: null,
     edited_at: null,
     evidence: [EVIDENCE],
     ...overrides,
@@ -99,6 +102,35 @@ describe("requirement state", () => {
 
   it("allows approval of a grounded proposal", () => {
     expect(canApprove(requirement())).toBe(true);
+  });
+
+  it("allows approval of a promoted answer despite its empty evidence", () => {
+    /**
+     * A named person asserted it. That is provenance of a different kind
+     * rather than an absence of it, and the server-side rule agrees — see
+     * ADR-0017.
+     */
+    const promoted = requirement({ source_engine: "human", evidence: [] });
+
+    expect(isHumanSourced(promoted)).toBe(true);
+    expect(canApprove(promoted)).toBe(true);
+  });
+
+  it("still refuses an unresolved entry even when a person asserted it", () => {
+    const open = requirement({
+      source_engine: "human",
+      status: "unresolved",
+      evidence: [],
+    });
+
+    expect(canApprove(open)).toBe(false);
+  });
+
+  it("notices a decision inherited from an earlier run", () => {
+    expect(wasCarriedForward(requirement())).toBe(false);
+    expect(wasCarriedForward(requirement({ carried_from_id: "r0" }))).toBe(
+      true,
+    );
   });
 
   it("notices an edit by comparing against the original", () => {

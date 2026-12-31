@@ -78,6 +78,7 @@ services:
         "app.workers.broker:broker",
         "app.workers.document_tasks",
         "app.workers.requirement_tasks",
+        "app.workers.analysis_tasks",
         "--workers",
         "1",
       ]

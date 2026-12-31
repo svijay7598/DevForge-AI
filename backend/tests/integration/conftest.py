@@ -203,3 +203,18 @@ async def requirements_project(document_client):  # type: ignore[no-untyped-def]
     created = await create_project(document_client, account, "Payments Platform")
     await upload(document_client, account, created["id"])
     return account, created["id"]
+
+
+@pytest.fixture
+async def extracted_project(document_client, requirements_project):  # type: ignore[no-untyped-def]
+    """A project whose requirements have already been extracted and grounded.
+
+    The starting point for every analysis test: analysis reads an
+    extraction rather than documents, so there is nothing to analyse until
+    one has run.
+    """
+    from tests.integration.analysis_helpers import extract
+
+    account, project_id = requirements_project
+    run_id = await extract(document_client, account, project_id)
+    return account, project_id, run_id

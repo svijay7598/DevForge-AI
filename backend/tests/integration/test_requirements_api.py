@@ -683,3 +683,153 @@ class TestASecondRun:
         body = await requirements_of(document_client, account, project_id)
 
         assert body == {"items": [], "total": 0, "counts": {}}
+
+
+class TestCarryingApprovalsForward:
+    """A re-extraction must not throw away every decision a reviewer made.
+
+    Before this, running extraction again returned the whole set to
+    ``proposed`` — the reviewer's afternoon, discarded because a document
+    was re-uploaded. The match is on the extractor's own words, normalised
+    the same way grounding and merging normalise them, so "the same
+    requirement" has one definition in the codebase.
+    """
+
+    @staticmethod
+    async def _approve_first(
+        client: AsyncClient, account: Account, project_id: str
+    ) -> dict[str, object]:
+        body = await requirements_of(client, account, project_id)
+        requirement = body["items"][0]
+        response = await client.post(
+            f"/api/v1/requirements/{requirement['id']}/approve",
+            json={"note": "Checked against the contract."},
+            headers=account.auth,
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    async def test_an_approval_of_unchanged_text_is_inherited_and_marked(
+        self, document_client: AsyncClient, requirements_project: tuple[Account, str]
+    ) -> None:
+        """Inherited, and visibly so — nobody reviewed this one today."""
+        account, project_id = requirements_project
+        first = await start(document_client, account, project_id)
+        await run_with(real_extractor(), first["id"])
+        approved = await self._approve_first(document_client, account, project_id)
+
+        second = await start(document_client, account, project_id)
+        await run_with(real_extractor(), second["id"])
+
+        body = await requirements_of(document_client, account, project_id)
+        carried = next(
+            item
+            for item in body["items"]
+            if normalise_for_match(item["original_statement"])
+            == normalise_for_match(str(approved["original_statement"]))
+        )
+        assert carried["run_id"] == second["id"]
+        assert carried["status"] == RequirementStatus.APPROVED.value
+        assert carried["carried_from_id"] == approved["id"]
+        assert carried["reviewed_at"] == approved["reviewed_at"]
+        assert carried["review_note"] == approved["review_note"]
+
+    async def test_a_rejection_carries_too(
+        self, document_client: AsyncClient, requirements_project: tuple[Account, str]
+    ) -> None:
+        """Re-proposing it makes the reviewer redo work they have done."""
+        account, project_id = requirements_project
+        first = await start(document_client, account, project_id)
+        await run_with(real_extractor(), first["id"])
+        body = await requirements_of(document_client, account, project_id)
+        target = body["items"][0]
+        await document_client.post(
+            f"/api/v1/requirements/{target['id']}/reject",
+            json={"note": "Out of scope for release one."},
+            headers=account.auth,
+        )
+
+        second = await start(document_client, account, project_id)
+        await run_with(real_extractor(), second["id"])
+
+        again = await requirements_of(document_client, account, project_id)
+        carried = next(
+            item
+            for item in again["items"]
+            if normalise_for_match(item["original_statement"])
+            == normalise_for_match(target["original_statement"])
+        )
+        assert carried["status"] == RequirementStatus.REJECTED.value
+        assert carried["carried_from_id"] == target["id"]
+
+    async def test_a_reworded_requirement_comes_back_proposed(
+        self, document_client: AsyncClient, requirements_project: tuple[Account, str]
+    ) -> None:
+        """Matching on REQ-010 would survive exactly the rewording it should not."""
+        account, project_id = requirements_project
+        first = await start(document_client, account, project_id)
+        await run_with(real_extractor(), first["id"])
+        approved = await self._approve_first(document_client, account, project_id)
+
+        second = await start(document_client, account, project_id)
+        reworded = str(approved["original_statement"]) + " Amended by the second draft."
+        await run_with(
+            Stub(
+                candidates=[
+                    RequirementCandidate(
+                        statement=reworded,
+                        quote=str(approved["original_statement"]),
+                        source=RequirementSource.RULE,
+                        external_ref=approved["external_ref"],
+                    )
+                ]
+            ),
+            second["id"],
+        )
+
+        body = await requirements_of(document_client, account, project_id)
+        assert body["items"][0]["external_ref"] == approved["external_ref"]
+        assert body["items"][0]["status"] == RequirementStatus.PROPOSED.value
+        assert body["items"][0]["carried_from_id"] is None
+
+    async def test_an_unresolved_entry_never_inherits_a_decision(
+        self, document_client: AsyncClient, requirements_project: tuple[Account, str]
+    ) -> None:
+        """Being unsourced is a property of the run, recomputed every time."""
+        account, project_id = requirements_project
+        first = await start(document_client, account, project_id)
+        await run_with(real_extractor(), first["id"])
+        approved = await self._approve_first(document_client, account, project_id)
+
+        second = await start(document_client, account, project_id)
+        await run_with(
+            Stub(
+                candidates=[
+                    RequirementCandidate(
+                        statement=str(approved["original_statement"]),
+                        # The same sentence, but quoted as something no page
+                        # contains, so grounding refuses it this time.
+                        quote="The platform shall waive all fees for premium merchants.",
+                        source=RequirementSource.RULE,
+                    )
+                ]
+            ),
+            second["id"],
+        )
+
+        body = await requirements_of(document_client, account, project_id)
+        assert body["items"][0]["status"] == RequirementStatus.UNRESOLVED.value
+        assert body["items"][0]["carried_from_id"] is None
+
+    async def test_a_first_run_carries_nothing(
+        self, document_client: AsyncClient, requirements_project: tuple[Account, str]
+    ) -> None:
+        account, project_id = requirements_project
+        run = await start(document_client, account, project_id)
+        await run_with(real_extractor(), run["id"])
+
+        body = await requirements_of(document_client, account, project_id)
+
+        assert body["items"]
+        assert all(item["carried_from_id"] is None for item in body["items"])
+        assert all(item["status"] == RequirementStatus.PROPOSED.value for item in body["items"])

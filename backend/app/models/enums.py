@@ -104,6 +104,19 @@ class Permission(StrEnum):
     #: of being able to read.
     REQUIREMENT_REVIEW = "requirement:review"
 
+    # Requirement analysis (Phase 6b)
+    #: Starting an analysis run over an extracted requirement set -- gap,
+    #: ambiguity, conflict and risk findings, and clarification questions.
+    #:
+    #: Separate from REQUIREMENT_EXTRACT rather than folded into it because
+    #: the two spend money on different things and a deployment may well
+    #: want one without the other: extraction can run on rules alone with no
+    #: model at all, while analysis is reasoning and has no deterministic
+    #: fallback. Reading the findings needs only REQUIREMENT_READ; acting on
+    #: one needs REQUIREMENT_REVIEW, because accepting a finding is the same
+    #: act of judgement as approving a requirement.
+    REQUIREMENT_ANALYSE = "requirement:analyse"
+
     # LLM administration (Phase 10)
     LLM_CONFIGURE = "llm:configure"
 
@@ -133,6 +146,7 @@ ORG_ROLE_PERMISSIONS: dict[OrganizationRole, frozenset[Permission]] = {
             Permission.REQUIREMENT_READ,
             Permission.REQUIREMENT_EXTRACT,
             Permission.REQUIREMENT_REVIEW,
+            Permission.REQUIREMENT_ANALYSE,
             Permission.LLM_CONFIGURE,
         }
     ),
@@ -149,6 +163,7 @@ ORG_ROLE_PERMISSIONS: dict[OrganizationRole, frozenset[Permission]] = {
             Permission.REQUIREMENT_READ,
             Permission.REQUIREMENT_EXTRACT,
             Permission.REQUIREMENT_REVIEW,
+            Permission.REQUIREMENT_ANALYSE,
         }
     ),
     OrganizationRole.VIEWER: frozenset(
@@ -178,6 +193,7 @@ PROJECT_ROLE_PERMISSIONS: dict[ProjectRole, frozenset[Permission]] = {
             Permission.REQUIREMENT_READ,
             Permission.REQUIREMENT_EXTRACT,
             Permission.REQUIREMENT_REVIEW,
+            Permission.REQUIREMENT_ANALYSE,
         }
     ),
     ProjectRole.CONTRIBUTOR: frozenset(
@@ -191,6 +207,7 @@ PROJECT_ROLE_PERMISSIONS: dict[ProjectRole, frozenset[Permission]] = {
             Permission.REQUIREMENT_READ,
             Permission.REQUIREMENT_EXTRACT,
             Permission.REQUIREMENT_REVIEW,
+            Permission.REQUIREMENT_ANALYSE,
         }
     ),
     ProjectRole.VIEWER: frozenset(
@@ -370,6 +387,13 @@ class RequirementSource(StrEnum):
     RULE = "rule"
     MODEL = "model"
     BOTH = "both"
+    #: A person asserted it, by promoting their answer to a clarification
+    #: question (Phase 6b). The one case where a requirement exists with no
+    #: document behind it, marked so that the distinction survives: a later
+    #: phase asking "which of these did a human assert rather than a
+    #: document state?" gets an honest answer instead of having to guess.
+    #: No extraction path can produce this value.
+    HUMAN = "human"
 
 
 class RequirementKind(StrEnum):
@@ -412,3 +436,80 @@ class RequirementStatus(StrEnum):
     APPROVED = "approved"
     REJECTED = "rejected"
     UNRESOLVED = "unresolved"
+
+
+class AnalysisRunStatus(StrEnum):
+    """Lifecycle of one analysis pass over an extracted requirement set.
+
+    The same five states extraction uses, and ``PARTIAL`` means the same
+    thing: the gap agent failing must not discard the risks the other agent
+    found. Two enums rather than one shared because the two runs are free to
+    diverge -- analysis will grow a ``superseded`` state when re-analysis
+    diffing arrives, and extraction has no use for it.
+    """
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    PARTIAL = "partial"
+    FAILED = "failed"
+
+
+class FindingKind(StrEnum):
+    """What sort of problem an analysis run is reporting.
+
+    These are not four flavours of the same thing: each makes a different
+    claim and so each can be checked differently (see
+    ``app/services/anchoring.py``). A ``CONFLICT`` asserts what two
+    requirements say and must quote both; a ``GAP`` asserts an absence and
+    has nothing to quote.
+    """
+
+    GAP = "gap"
+    AMBIGUITY = "ambiguity"
+    CONFLICT = "conflict"
+    RISK = "risk"
+
+
+class FindingSeverity(StrEnum):
+    """How much this matters, with an explicit refusal to guess.
+
+    ``UNKNOWN`` exists for the same reason ``RequirementKind.UNKNOWN`` does.
+    A finding filed as ``LOW`` because the model had to pick something is
+    worse than one that admits it does not know: the first is skimmed past,
+    the second is read.
+    """
+
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+    UNKNOWN = "unknown"
+
+
+class FindingStatus(StrEnum):
+    """Where a finding stands with its human reviewer.
+
+    ``ACCEPTED`` does not mean the problem is fixed -- it means a person
+    agrees it is real. Nothing in this phase acts on an accepted finding
+    automatically, for the same reason a clarification answer does not
+    become a requirement by itself.
+    """
+
+    OPEN = "open"
+    ACCEPTED = "accepted"
+    DISMISSED = "dismissed"
+
+
+class QuestionStatus(StrEnum):
+    """Where a clarification question stands.
+
+    ``PROMOTED`` is a terminal state reachable only from ``ANSWERED``: it
+    records that someone turned the answer into a requirement, which is a
+    separate and deliberate second action.
+    """
+
+    OPEN = "open"
+    ANSWERED = "answered"
+    PROMOTED = "promoted"
+    DISMISSED = "dismissed"

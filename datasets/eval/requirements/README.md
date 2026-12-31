@@ -57,3 +57,33 @@ surfaced were resolved only after checking the document again:
 Add a file in the same shape and it is picked up automatically. Keep the
 text in the file rather than referencing a binary: a golden set nobody can
 read in a diff is a golden set nobody will maintain.
+
+## `findings/` — the anchoring eval
+
+A second set, in a subdirectory because it has a different shape and
+because `test_requirement_eval.py` globs `*.json` in *this* directory only.
+
+The files here measure Phase 6b's guard rather than extraction quality.
+Each case is a hand-written finding — the kind a real model produces, good
+and bad mixed — with the verdict the anchoring layer must reach and the
+rule it must name when it refuses. **The negative cases are the point**: a
+conflict naming a requirement that does not exist, an ambiguity quoting
+wording the document does not contain, a gap in a subject the project never
+raises.
+
+We cannot deterministically test whether an agent found the *right* gap.
+We can test that an invented one never survives, and that is the half that
+matters. The page text is read from the golden file this one names in
+`source`, so a quote that must ground is checked against the same text the
+extractor reads and the two cannot drift.
+
+| key | meaning |
+|---|---|
+| `source` | the extraction golden file whose pages the quotes are checked against |
+| `requirements` | the set the cases anchor to, by `external_ref` |
+| `cases` | one finding each, with `anchors` (the verdict) and `reason` when refused |
+| `thresholds` | how many cases, and how many of each verdict — guards the eval against being quietly reduced to easy ones |
+
+A case may list `unknown_refs`: those resolve to freshly generated
+identifiers, which is exactly what `analyst.py` does with a handle it did
+not issue, so the eval exercises the real path.

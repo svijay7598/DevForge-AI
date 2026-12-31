@@ -590,15 +590,80 @@ approvals into it; `ListQueueBroker` still has no acknowledgement; grounding
 is lexical, so it proves a sentence exists, not that the extraction is a
 fair reading of it.
 
-## Phase 6b — resolution, gaps and risk
+## Phase 6b — gaps, risk and clarifications · delivered
 
-Resolution against a reference architecture (#4), gap analysis (#5), risk
-analysis (#6), generated clarification questions, and carrying approvals
-forward across a re-extraction.
+Phase 6a answers *what do the documents say?* This answers the questions a
+reviewer has next: what is missing, what contradicts what, what is too vague
+to build, and what will hurt later. Plus the practical one — a re-extraction
+no longer throws away every approval.
 
-**Watch:** unknowns must be marked `unresolved`, never invented — the same
-rule, now applied to agents that reason rather than extract, where there is
-no quote to check against.
+**Agent #4 (Requirement Resolution) moved to Phase 8**, where generated
+architecture gives it real components to resolve against. Mapping
+requirements to a component catalogue we invented would be advice nobody
+asked for.
+
+### The rule it turns on
+
+6a's guard could not be reused: a gap is an absence, so there is nothing to
+quote, and a guard that cannot be applied quietly stops existing. It was
+restated per kind instead — a conflict must name two real requirements and
+quote them, an ambiguity exactly one, a gap must be anchored by a
+requirement or a category the project uses, a risk by at least one
+requirement. Refused findings are counted on the run as `unanchored_count`,
+the counterpart of `ungrounded_count`. [ADR-0017](adr/0017-a-finding-is-anchored-or-it-is-not-a-finding.md)
+is the decision; `app/services/anchoring.py` is the enforcement.
+
+Agents name requirements by run-local handle (`R1`, `R2`), never by
+identifier, so a finding cannot reference another run or another tenant even
+in principle. An unknown handle refuses the **whole** finding rather than
+being dropped — keeping the handles that resolved would silently restate the
+model's claim as one it never made.
+
+### What was built
+
+- Agents #5 (gap, ambiguity, conflict, clarification questions) and #6
+  (risk), both `REASONING`, both with versioned prompts that say an empty
+  finding list is a correct answer.
+- `requirement_analysis_runs`, `requirement_findings`, `finding_requirements`
+  and `clarification_questions` (migration `0008`), plus `carried_from_id`
+  on `requirements`.
+- A clarification lifecycle: answering records what a person said and
+  nothing else; promoting is a separate act that creates a `proposed`
+  requirement marked `source_engine = human` — the only requirement in the
+  system with no document behind it, and it says so.
+- Carry-forward on unchanged text, matched on the extractor's own words so
+  a reworded requirement comes back `proposed`, and labelled "carried
+  forward" so an inherited approval never reads as a fresh one.
+- An analysis section on the existing requirements page, not a new route: a
+  finding is meaningless away from the requirement it anchors to.
+
+### Checks
+
+ruff, ruff-format, mypy on 140 modules, **11 import contracts kept**, 990
+backend tests at 95% coverage, 240 frontend tests, `alembic check` clean.
+
+The anchoring guard was mutation-tested four ways — relax the requirement-id
+check, relax the quote rule, drop an unknown handle instead of refusing the
+finding, match carry-forward on `REQ-010` instead of the text — and each
+time the test written for it failed, then passed again on restore. The
+third is the one worth naming: under it a conflict between two *real*
+requirements plus one invented survived every other check and was stored.
+
+A seventeen-case deterministic eval
+(`datasets/eval/requirements/findings/`) runs the real guard on every
+commit, including a conflict naming a requirement that does not exist, an
+ambiguity quoting wording the document does not contain, and a gap in a
+subject the project never raises.
+
+### Known gaps
+
+The quote check is lexical, inherited from grounding — it proves a sentence
+exists, not that a finding reads it fairly. A gap's `scope` anchor only
+establishes adjacency to something the documents raised. Analysis reads an
+extraction, so a requirement the extractor missed cannot be the subject of
+a finding. `ListQueueBroker` still has no acknowledgement: the redelivery
+guard makes a double delivery harmless but a lost one still strands a run
+at `queued`.
 
 ## Phase 7 — multi-agent orchestration
 

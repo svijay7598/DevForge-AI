@@ -10,6 +10,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { AuthService } from "@core/services/auth.service";
 import {
+  AnalysisRun,
+  ClarificationQuestion,
+  Finding,
+  REQUIREMENT_ANALYSE,
+} from "@models/findings.models";
+import {
   ExtractionRun,
   REQUIREMENT_EXTRACT,
   REQUIREMENT_REVIEW,
@@ -73,6 +79,7 @@ const GROUNDED: Requirement = {
   reviewed_at: null,
   review_note: null,
   edited_at: null,
+  carried_from_id: null,
   evidence: [
     {
       document_id: "d1",
@@ -105,6 +112,66 @@ const LISTING = {
   counts: { proposed: 1, unresolved: 1 },
 };
 
+const ANALYSIS: AnalysisRun = {
+  id: "a1",
+  project_id: "p1",
+  requirement_run_id: "run1",
+  status: "succeeded",
+  used_gap_agent: true,
+  used_risk_agent: true,
+  model_id: "stub:test",
+  prompt_versions: { gap_analysis: "gap_analysis.v1" },
+  requirement_count: 2,
+  finding_count: 1,
+  question_count: 1,
+  unanchored_count: 3,
+  error_message: null,
+  started_at: "2026-01-01T00:01:00Z",
+  finished_at: "2026-01-01T00:01:30Z",
+  created_at: "2026-01-01T00:01:00Z",
+};
+
+const CONFLICT: Finding = {
+  id: "f1",
+  run_id: "a1",
+  ordinal: 0,
+  kind: "conflict",
+  severity: "high",
+  title: "Refund destination and partial refunds are in tension",
+  detail: "One fixes the destination; the other permits any amount.",
+  recommendation: "Decide what happens when the original method is closed.",
+  scope: null,
+  category: null,
+  status: "open",
+  reviewed_at: null,
+  review_note: null,
+  document_id: "d1",
+  page_start: 2,
+  page_end: 2,
+  pagination_fidelity: "exact",
+  char_start: 40,
+  char_end: 96,
+  quote: "REQ-010 The refund window shall be thirty calendar days.",
+  is_grounded: true,
+  anchors: [
+    { requirement_id: "r1", external_ref: "REQ-010" },
+    { requirement_id: "r3", external_ref: "REQ-011" },
+  ],
+};
+
+const QUESTION: ClarificationQuestion = {
+  id: "q1",
+  run_id: "a1",
+  ordinal: 0,
+  question: "Which currencies must refunds be issued in?",
+  why_it_matters: "Rounding and fees differ per currency.",
+  requirement_id: "r1",
+  status: "open",
+  answer: null,
+  answered_at: null,
+  promoted_requirement_id: null,
+};
+
 describe("RequirementsComponent", () => {
   let httpMock: HttpTestingController;
   let fixture: ComponentFixture<RequirementsComponent>;
@@ -127,10 +194,21 @@ describe("RequirementsComponent", () => {
 
   afterEach(() => httpMock.verify({ ignoreCancelled: true }));
 
-  /** Mounts the page and selects the one project, flushing every call. */
+  /**
+   * Mounts the page and selects the one project, flushing every call.
+   *
+   * `analysis` defaults to "no analysis has run", which is the state most
+   * of these tests care nothing about. Pass a run to exercise the analysis
+   * section; the findings and questions calls are then flushed too.
+   */
   async function render(
     listing: object = LISTING,
     run: ExtractionRun | null = RUN,
+    analysis: {
+      run: AnalysisRun;
+      findings?: readonly Finding[];
+      questions?: readonly ClarificationQuestion[];
+    } | null = null,
   ): Promise<HTMLElement> {
     fixture = TestBed.createComponent(RequirementsComponent);
     await fixture.whenStable();
@@ -159,6 +237,29 @@ describe("RequirementsComponent", () => {
     httpMock
       .expectOne((r) => r.url === "/api/v1/projects/p1/requirements/runs")
       .flush({ items: run ? [run] : [] });
+    httpMock
+      .expectOne((r) => r.url === "/api/v1/projects/p1/analysis/runs")
+      .flush({ items: analysis ? [analysis.run] : [] });
+    await tick();
+
+    if (analysis) {
+      const findings = analysis.findings ?? [];
+      const questions = analysis.questions ?? [];
+      httpMock
+        .expectOne((r) => r.url === `/api/v1/analysis/runs/${analysis.run.id}/findings`)
+        .flush({
+          items: findings,
+          total: findings.length,
+          counts_by_kind: {},
+          counts_by_status: {},
+        });
+      httpMock
+        .expectOne(
+          (r) => r.url === `/api/v1/analysis/runs/${analysis.run.id}/questions`,
+        )
+        .flush({ items: questions, total: questions.length, counts: {} });
+      await tick();
+    }
 
     await selected;
     await fixture.whenStable();
@@ -368,5 +469,269 @@ describe("RequirementsComponent", () => {
 
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('[role="alert"]')).toBeTruthy();
+  });
+
+  // ------------------------------------------------------------ analysis
+
+  it("renders a finding against the requirements it is anchored to", async () => {
+    /**
+     * The anchor is the product here, exactly as the quote is for a
+     * requirement. A finding rendered without the requirements it is about
+     * is indistinguishable from one the model invented.
+     */
+    const el = await render(LISTING, RUN, {
+      run: ANALYSIS,
+      findings: [CONFLICT],
+    });
+    const finding = el.querySelector(".finding");
+
+    expect(finding).toBeTruthy();
+    expect(finding?.querySelector(".anchor")?.textContent).toContain(
+      "REQ-010, REQ-011",
+    );
+    expect(finding?.textContent).toContain("Conflict");
+    expect(finding?.textContent).toContain(
+      "Refund destination and partial refunds are in tension",
+    );
+  });
+
+  it("shows the verified quote on a finding that carries one", async () => {
+    const el = await render(LISTING, RUN, {
+      run: ANALYSIS,
+      findings: [CONFLICT],
+    });
+    const quote = el.querySelector(".finding blockquote");
+
+    expect(quote?.textContent).toContain(
+      "REQ-010 The refund window shall be thirty calendar days.",
+    );
+    expect(el.querySelector(".finding .evidence .source")?.textContent).toContain(
+      "p. 2",
+    );
+  });
+
+  it("shows no quote on a gap, which has nothing to quote", async () => {
+    const gap: Finding = {
+      ...CONFLICT,
+      id: "f2",
+      kind: "gap",
+      title: "Nothing says what happens when a refund fails",
+      quote: null,
+      document_id: null,
+      page_start: null,
+      page_end: null,
+      pagination_fidelity: null,
+      char_start: null,
+      char_end: null,
+      is_grounded: false,
+      anchors: [{ requirement_id: "r1", external_ref: "REQ-010" }],
+    };
+
+    const el = await render(LISTING, RUN, { run: ANALYSIS, findings: [gap] });
+
+    expect(el.querySelector(".finding blockquote")).toBeNull();
+    expect(el.querySelector(".finding .anchor")?.textContent).toContain(
+      "REQ-010",
+    );
+  });
+
+  it("says how many findings were discarded as unanchored", async () => {
+    /** A UI that hides the count hides the guard. */
+    const el = await render(LISTING, RUN, {
+      run: ANALYSIS,
+      findings: [CONFLICT],
+    });
+
+    expect(el.textContent).toContain("3 findings discarded as unanchored");
+  });
+
+  it("marks a dismissed finding distinctly rather than hiding it", async () => {
+    const dismissed: Finding = {
+      ...CONFLICT,
+      status: "dismissed",
+      review_note: "Different flows.",
+    };
+
+    const el = await render(LISTING, RUN, {
+      run: ANALYSIS,
+      findings: [dismissed],
+    });
+
+    expect(el.querySelector(".finding.dismissed")).toBeTruthy();
+    expect(el.querySelector(".finding")?.textContent).toContain(
+      "Different flows.",
+    );
+  });
+
+  it("offers no review controls on a finding without the permission", async () => {
+    const el = await render(LISTING, RUN, {
+      run: ANALYSIS,
+      findings: [CONFLICT],
+    });
+
+    expect(el.querySelector(".finding .actions")).toBeNull();
+  });
+
+  it("offers accept and dismiss to a reviewer", async () => {
+    auth.grant(REQUIREMENT_REVIEW);
+
+    const el = await render(LISTING, RUN, {
+      run: ANALYSIS,
+      findings: [CONFLICT],
+    });
+    const labels = Array.from(
+      el.querySelectorAll(".finding .actions button"),
+    ).map((button) => button.textContent?.trim());
+
+    expect(labels).toEqual(["Accept", "Dismiss"]);
+  });
+
+  it("hides the answer box from someone who cannot review", async () => {
+    const el = await render(LISTING, RUN, {
+      run: ANALYSIS,
+      questions: [QUESTION],
+    });
+
+    expect(el.querySelector(".question")?.textContent).toContain(
+      "Which currencies must refunds be issued in?",
+    );
+    expect(el.querySelector(".question .actions")).toBeNull();
+  });
+
+  it("offers to answer a question but not yet to promote it", async () => {
+    /** Promotion is a second, deliberate act — never the same keystroke. */
+    auth.grant(REQUIREMENT_REVIEW);
+
+    const el = await render(LISTING, RUN, {
+      run: ANALYSIS,
+      questions: [QUESTION],
+    });
+    const labels = Array.from(
+      el.querySelectorAll(".question .actions button"),
+    ).map((button) => button.textContent?.trim());
+
+    expect(labels).toContain("Answer");
+    expect(labels).not.toContain("Make this a requirement");
+  });
+
+  it("offers promotion only once a question has been answered", async () => {
+    auth.grant(REQUIREMENT_REVIEW);
+    const answered: ClarificationQuestion = {
+      ...QUESTION,
+      status: "answered",
+      answer: "GBP and EUR only.",
+      answered_at: "2026-01-02T00:00:00Z",
+    };
+
+    const el = await render(LISTING, RUN, {
+      run: ANALYSIS,
+      questions: [answered],
+    });
+    const labels = Array.from(
+      el.querySelectorAll(".question .actions button"),
+    ).map((button) => button.textContent?.trim());
+
+    expect(labels).toContain("Make this a requirement");
+    expect(el.querySelector(".question .answer")?.textContent).toContain(
+      "GBP and EUR only.",
+    );
+  });
+
+  it("hides the analyse button from someone who may not start one", async () => {
+    const el = await render(LISTING, RUN);
+
+    expect(el.textContent).not.toContain("Analyse requirements");
+    expect(el.textContent).toContain(
+      "Someone with permission to analyse needs to run it.",
+    );
+  });
+
+  it("offers an analysis run to someone who may start one", async () => {
+    auth.grant(REQUIREMENT_ANALYSE);
+
+    const el = await render(LISTING, RUN);
+
+    expect(el.textContent).toContain("Analyse requirements");
+  });
+
+  it("says plainly when an analysis found nothing because nothing read it", async () => {
+    /**
+     * "0 findings" on a specification nothing has read reads as a clean
+     * bill of health. The run says otherwise, and the page must show it.
+     */
+    const unread: AnalysisRun = {
+      ...ANALYSIS,
+      status: "failed",
+      finding_count: 0,
+      question_count: 0,
+      unanchored_count: 0,
+      model_id: "mock:deterministic-v1",
+      error_message:
+        "No reasoning model is configured, so nothing analysed these requirements.",
+    };
+
+    const el = await render(LISTING, RUN, { run: unread });
+
+    expect(el.textContent).toContain("No reasoning model is configured");
+    expect(el.querySelector(".run-strip.bad")).toBeTruthy();
+  });
+
+  // --------------------------------------------------- carried forward
+
+  it("says an inherited approval was carried forward", async () => {
+    /**
+     * An approval nobody made this run, shown as though they did, is the
+     * same class of problem as an ungrounded requirement.
+     */
+    const carried: Requirement = {
+      ...GROUNDED,
+      status: "approved",
+      reviewed_at: "2025-12-12T00:00:00Z",
+      carried_from_id: "r0",
+    };
+
+    const el = await render({ items: [carried], total: 1, counts: {} });
+    const card = el.querySelector(".requirement");
+
+    expect(card?.textContent).toContain("carried forward");
+    expect(card?.textContent).toContain("Nobody reviewed it in this one.");
+  });
+
+  it("says a promoted requirement has no document behind it", async () => {
+    const promoted: Requirement = {
+      ...GROUNDED,
+      id: "r9",
+      external_ref: null,
+      source_engine: "human",
+      statement: "GBP and EUR only, for the first release.",
+      original_statement: "GBP and EUR only, for the first release.",
+      acceptance_criteria: [],
+      evidence: [],
+    };
+
+    const el = await render({ items: [promoted], total: 1, counts: {} });
+    const card = el.querySelector(".requirement");
+
+    expect(card?.textContent).toContain("a person asserted it");
+    expect(card?.textContent).toContain(
+      "Asserted by a person — no document states this",
+    );
+  });
+
+  it("still offers approval on a promoted requirement with no evidence", async () => {
+    auth.grant(REQUIREMENT_REVIEW);
+    const promoted: Requirement = {
+      ...GROUNDED,
+      id: "r9",
+      source_engine: "human",
+      evidence: [],
+    };
+
+    const el = await render({ items: [promoted], total: 1, counts: {} });
+    const labels = Array.from(
+      el.querySelectorAll(".requirement .actions button"),
+    ).map((button) => button.textContent?.trim());
+
+    expect(labels).toContain("Approve");
   });
 });

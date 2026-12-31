@@ -15,6 +15,7 @@ from fastapi import Depends, Header, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.requirements.analyst import AgentRequirementAnalyst
 from app.agents.requirements.extractor import AgentRequirementExtractor
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AuthenticationError, AuthorizationError
@@ -36,6 +37,7 @@ from app.repositories.identity_repository import (
     OrganizationMemberRepository,
     UserRepository,
 )
+from app.schemas.analysis import RequirementAnalyst
 from app.schemas.extraction import RequirementExtractor
 from app.schemas.generation import AnswerGenerator, CitationValidator
 from app.services.authorization import AuthContext
@@ -299,8 +301,26 @@ def get_requirement_extractor() -> RequirementExtractor:
     return AgentRequirementExtractor()
 
 
+def get_requirement_analyst() -> RequirementAnalyst:
+    """The thing that reads a requirement set and reports what is wrong with it.
+
+    Injected from here for the same reason the extractor is: the service
+    layer is forbidden from importing ``app.agents`` or ``app.llm`` at all
+    (import contract C3). That is what lets the anchoring check, the review
+    state machine and every isolation test run with no credentials and no
+    network -- the service is handed a protocol, and a short fake satisfies
+    it.
+
+    Unlike extraction there is no rule engine behind this one. With no
+    credentials the analyst says so on the run rather than reporting an
+    empty, reassuring finding list.
+    """
+    return AgentRequirementAnalyst()
+
+
 RetrieverDep = Annotated[Retriever, Depends(get_retriever)]
 RetrievalExplainerDep = Annotated[RetrievalExplainer, Depends(get_retrieval_explainer)]
 AnswerGeneratorDep = Annotated[AnswerGenerator, Depends(get_answer_generator)]
 CitationValidatorDep = Annotated[CitationValidator | None, Depends(get_citation_validator)]
 RequirementExtractorDep = Annotated[RequirementExtractor, Depends(get_requirement_extractor)]
+RequirementAnalystDep = Annotated[RequirementAnalyst, Depends(get_requirement_analyst)]

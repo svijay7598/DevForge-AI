@@ -9,11 +9,26 @@ import {
 import { FormsModule } from "@angular/forms";
 import { firstValueFrom } from "rxjs";
 
+import { AnalysisApi } from "@core/api/analysis.api";
 import { DocumentsApi } from "@core/api/documents.api";
 import { ProjectsApi } from "@core/api/projects.api";
 import { RequirementsApi } from "@core/api/requirements.api";
 import { AuthService } from "@core/services/auth.service";
 import { DocumentSummary } from "@models/document.models";
+import {
+  AnalysisRun,
+  ClarificationQuestion,
+  Finding,
+  FindingList,
+  QuestionList,
+  REQUIREMENT_ANALYSE,
+  analysisIsPending,
+  analysisSummary,
+  anchorLabel,
+  findingKindLabel,
+  findingPageLabel,
+  severityLabel,
+} from "@models/findings.models";
 import { ProjectSummary } from "@models/project.models";
 import {
   Evidence,
@@ -26,12 +41,14 @@ import {
   RequirementPriority,
   RequirementStatus,
   canApprove,
+  isHumanSourced,
   isUnresolved,
   kindLabel,
   pageLabel,
   runIsPending,
   runSummary,
   sourceLabel,
+  wasCarriedForward,
   wasEdited,
 } from "@models/requirements.models";
 import { problemMessage } from "@shared/utils/problem-detail";
@@ -213,10 +230,27 @@ const PRIORITIES: readonly RequirementPriority[] = [
             @if (edited(requirement)) {
               <span class="chip edited">edited</span>
             }
+            @if (carried(requirement)) {
+              <span class="chip carried">carried forward</span>
+            }
           </div>
         </header>
 
         <p class="statement">{{ requirement.statement }}</p>
+
+        @if (carried(requirement)) {
+          <p class="original">
+            This decision was inherited from the same sentence in an earlier
+            run. Nobody reviewed it in this one.
+          </p>
+        }
+
+        @if (humanSourced(requirement)) {
+          <p class="original">
+            Promoted from a clarification answer. No document states this —
+            a person asserted it.
+          </p>
+        }
 
         @if (requirement.unresolved_reason) {
           <p class="unresolved-reason">
@@ -331,11 +365,195 @@ const PRIORITIES: readonly RequirementPriority[] = [
         }
       </article>
     }
+
+    @if (hasProject() && run()) {
+      <div class="section-head">
+        <h2>Analysis</h2>
+        <p>What this requirement set does not say.</p>
+        <div class="spacer"></div>
+        @if (canAnalyse()) {
+          <button
+            type="button"
+            [disabled]="busy() || analysisPending()"
+            (click)="startAnalysis()"
+          >
+            {{ analysisPending() ? "Analysing…" : "Analyse requirements" }}
+          </button>
+        }
+      </div>
+
+      @if (analysis(); as current) {
+        <div
+          class="run-strip"
+          [class.warn]="current.status === 'partial'"
+          [class.bad]="current.status === 'failed'"
+        >
+          <strong>{{ analysisSummaryOf(current) }}</strong>
+          @if (current.error_message && current.status !== "failed") {
+            <span class="detail">{{ current.error_message }}</span>
+          }
+          @if (!analysisQueued()) {
+            <span class="detail">
+              The analysis was recorded but did not reach the job queue. It
+              will not start until an operator requeues it.
+            </span>
+          }
+        </div>
+      } @else {
+        <p class="state">
+          No analysis yet.
+          @if (canAnalyse()) {
+            Run one to see gaps, conflicts and risks in this set.
+          } @else {
+            Someone with permission to analyse needs to run it.
+          }
+        </p>
+      }
+
+      @for (item of findings(); track item.id) {
+        <article
+          class="finding"
+          [class.accepted]="item.status === 'accepted'"
+          [class.dismissed]="item.status === 'dismissed'"
+        >
+          <header>
+            <span class="chip kind">{{ kindOfFinding(item) }}</span>
+            <h3>{{ item.title }}</h3>
+            <span class="chip severity-{{ item.severity }}">
+              {{ severityOf(item) }}
+            </span>
+            <span class="chip">{{ item.status }}</span>
+          </header>
+
+          <p class="anchor">{{ anchorOf(item) }}</p>
+          <p class="detail">{{ item.detail }}</p>
+
+          @if (item.quote) {
+            <div class="evidence">
+              <div class="source">{{ pageOfFinding(item) }}</div>
+              <blockquote>{{ item.quote }}</blockquote>
+            </div>
+          }
+
+          @if (item.recommendation) {
+            <p class="recommendation">
+              <strong>Suggested:</strong> {{ item.recommendation }}
+            </p>
+          }
+
+          @if (canReview() && item.status === "open") {
+            <div class="actions">
+              <button
+                type="button"
+                [disabled]="busy()"
+                (click)="acceptFinding(item)"
+              >
+                Accept
+              </button>
+              <button
+                class="danger"
+                type="button"
+                [disabled]="busy()"
+                (click)="dismissFinding(item)"
+              >
+                Dismiss
+              </button>
+            </div>
+          } @else if (item.review_note) {
+            <div class="actions">
+              <span class="note">“{{ item.review_note }}”</span>
+            </div>
+          }
+        </article>
+      }
+
+      @if (questions().length) {
+        <div class="section-head">
+          <h2>Open questions</h2>
+          <p>Answering records what you said. It does not create anything.</p>
+        </div>
+      }
+
+      @for (item of questions(); track item.id) {
+        <article
+          class="question"
+          [class.answered]="item.status === 'answered'"
+          [class.promoted]="item.status === 'promoted'"
+          [class.dismissed]="item.status === 'dismissed'"
+        >
+          <p class="ask">{{ item.question }}</p>
+          @if (item.why_it_matters) {
+            <p class="why">{{ item.why_it_matters }}</p>
+          }
+          @if (item.answer) {
+            <p class="answer">{{ item.answer }}</p>
+          }
+
+          @if (canReview()) {
+            @if (answering() === item.id) {
+              <div class="editor">
+                <textarea
+                  [ngModel]="draftAnswer()"
+                  (ngModelChange)="draftAnswer.set($event)"
+                  aria-label="Answer"
+                ></textarea>
+                <div class="row">
+                  <button
+                    class="primary"
+                    type="button"
+                    [disabled]="busy()"
+                    (click)="saveAnswer(item)"
+                  >
+                    Save answer
+                  </button>
+                  <button type="button" (click)="cancelAnswer()">Cancel</button>
+                </div>
+              </div>
+            } @else {
+              <div class="actions">
+                @if (item.status !== "promoted") {
+                  <button type="button" (click)="beginAnswer(item)">
+                    {{ item.answer ? "Change answer" : "Answer" }}
+                  </button>
+                }
+                @if (item.status === "answered") {
+                  <button
+                    class="primary"
+                    type="button"
+                    [disabled]="busy()"
+                    (click)="promote(item)"
+                  >
+                    Make this a requirement
+                  </button>
+                }
+                @if (item.status === "promoted") {
+                  <span class="note">
+                    Promoted to a requirement, marked as asserted by a person
+                    and still waiting for approval.
+                  </span>
+                }
+                @if (item.status === "open" || item.status === "answered") {
+                  <button
+                    class="danger"
+                    type="button"
+                    [disabled]="busy()"
+                    (click)="dismissQuestion(item)"
+                  >
+                    Not worth answering
+                  </button>
+                }
+              </div>
+            }
+          }
+        </article>
+      }
+    }
   `,
   styles: [REQUIREMENTS_STYLES],
 })
 export class RequirementsComponent {
   private readonly api = inject(RequirementsApi);
+  private readonly analysisApi = inject(AnalysisApi);
   private readonly projectsApi = inject(ProjectsApi);
   private readonly documentsApi = inject(DocumentsApi);
   private readonly auth = inject(AuthService);
@@ -355,6 +573,13 @@ export class RequirementsComponent {
   protected readonly busy = signal(false);
   protected readonly error = signal<string | null>(null);
 
+  protected readonly analysis = signal<AnalysisRun | null>(null);
+  protected readonly analysisQueued = signal(true);
+  protected readonly findings = signal<readonly Finding[]>([]);
+  protected readonly questions = signal<readonly ClarificationQuestion[]>([]);
+  protected readonly answering = signal<string | null>(null);
+  protected readonly draftAnswer = signal("");
+
   protected readonly editing = signal<string | null>(null);
   protected readonly draftStatement = signal("");
   protected readonly draftKind = signal<RequirementKind>("unknown");
@@ -362,6 +587,7 @@ export class RequirementsComponent {
 
   private readonly filenames = signal<ReadonlyMap<string, string>>(new Map());
   private polling = false;
+  private pollingAnalysis = false;
   private disposed = false;
 
   protected readonly hasProject = computed(() => this.projectId() !== "");
@@ -379,6 +605,13 @@ export class RequirementsComponent {
   protected readonly canReview = computed(() =>
     this.auth.can(REQUIREMENT_REVIEW),
   );
+  protected readonly canAnalyse = computed(() =>
+    this.auth.can(REQUIREMENT_ANALYSE),
+  );
+  protected readonly analysisPending = computed(() => {
+    const current = this.analysis();
+    return current !== null && analysisIsPending(current);
+  });
 
   constructor() {
     this.destroyRef.onDestroy(() => {
@@ -403,6 +636,7 @@ export class RequirementsComponent {
     this.listing.set(null);
     this.run.set(null);
     this.queued.set(true);
+    this.clearAnalysis();
     this.cancelEdit();
     if (!projectId) {
       return;
@@ -411,6 +645,7 @@ export class RequirementsComponent {
       this.loadFilenames(projectId),
       this.loadRequirements(),
       this.loadLatestRun(projectId),
+      this.loadLatestAnalysis(projectId),
     ]);
   }
 
@@ -535,6 +770,185 @@ export class RequirementsComponent {
     }
   }
 
+  // -------------------------------------------------------------- analysis
+
+  private clearAnalysis(): void {
+    this.analysis.set(null);
+    this.analysisQueued.set(true);
+    this.findings.set([]);
+    this.questions.set([]);
+    this.cancelAnswer();
+  }
+
+  private async loadLatestAnalysis(projectId: string): Promise<void> {
+    try {
+      const runs = await firstValueFrom(this.analysisApi.runs(projectId));
+      const latest = runs.items[0] ?? null;
+      this.analysis.set(latest);
+      if (!latest) {
+        return;
+      }
+      if (analysisIsPending(latest)) {
+        void this.pollAnalysis(latest.id);
+      } else {
+        await this.loadAnalysisContents(latest.id);
+      }
+    } catch (caught) {
+      this.error.set(problemMessage(caught, "Could not load analysis runs."));
+    }
+  }
+
+  private async loadAnalysisContents(runId: string): Promise<void> {
+    try {
+      const [findings, questions]: [FindingList, QuestionList] =
+        await Promise.all([
+          firstValueFrom(this.analysisApi.findings(runId)),
+          firstValueFrom(this.analysisApi.questions(runId)),
+        ]);
+      this.findings.set(findings.items);
+      this.questions.set(questions.items);
+    } catch (caught) {
+      this.error.set(problemMessage(caught, "Could not load the findings."));
+    }
+  }
+
+  protected async startAnalysis(): Promise<void> {
+    const projectId = this.projectId();
+    if (!projectId) {
+      return;
+    }
+    this.busy.set(true);
+    this.error.set(null);
+    try {
+      const started = await firstValueFrom(
+        this.analysisApi.startRun(projectId),
+      );
+      this.analysis.set(started.run);
+      this.analysisQueued.set(started.queued);
+      this.findings.set([]);
+      this.questions.set([]);
+      if (started.queued) {
+        void this.pollAnalysis(started.run.id);
+      }
+    } catch (caught) {
+      this.error.set(problemMessage(caught, "Could not start the analysis."));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  /** Watch an analysis until it settles. Bounded, and stopped on destroy. */
+  private async pollAnalysis(runId: string): Promise<void> {
+    if (this.pollingAnalysis) {
+      return;
+    }
+    this.pollingAnalysis = true;
+    try {
+      for (let attempt = 0; attempt < POLL_LIMIT; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+        if (this.disposed) {
+          return;
+        }
+        let current: AnalysisRun;
+        try {
+          current = await firstValueFrom(this.analysisApi.run(runId));
+        } catch {
+          return;
+        }
+        this.analysis.set(current);
+        if (!analysisIsPending(current)) {
+          await this.loadAnalysisContents(current.id);
+          return;
+        }
+      }
+    } finally {
+      this.pollingAnalysis = false;
+    }
+  }
+
+  protected async acceptFinding(item: Finding): Promise<void> {
+    await this.actOnAnalysis(() =>
+      firstValueFrom(this.analysisApi.accept(item.id)),
+    );
+  }
+
+  protected async dismissFinding(item: Finding): Promise<void> {
+    await this.actOnAnalysis(() =>
+      firstValueFrom(this.analysisApi.dismiss(item.id)),
+    );
+  }
+
+  protected beginAnswer(item: ClarificationQuestion): void {
+    this.answering.set(item.id);
+    this.draftAnswer.set(item.answer ?? "");
+  }
+
+  protected cancelAnswer(): void {
+    this.answering.set(null);
+    this.draftAnswer.set("");
+  }
+
+  protected async saveAnswer(item: ClarificationQuestion): Promise<void> {
+    const answer = this.draftAnswer().trim();
+    if (!answer) {
+      this.error.set("An answer cannot be empty.");
+      return;
+    }
+    await this.actOnAnalysis(() =>
+      firstValueFrom(this.analysisApi.answer(item.id, answer)),
+    );
+    this.cancelAnswer();
+  }
+
+  protected async dismissQuestion(item: ClarificationQuestion): Promise<void> {
+    await this.actOnAnalysis(() =>
+      firstValueFrom(this.analysisApi.dismissQuestion(item.id)),
+    );
+  }
+
+  /**
+   * Turn an answer into a requirement.
+   *
+   * Reloads the requirement list as well as the questions: the new
+   * requirement appears there, `proposed` and marked as asserted by a
+   * person, and a screen that showed the question as promoted without
+   * showing what it produced would be telling half the story.
+   */
+  protected async promote(item: ClarificationQuestion): Promise<void> {
+    this.busy.set(true);
+    this.error.set(null);
+    try {
+      await firstValueFrom(this.analysisApi.promote(item.id));
+      const current = this.analysis();
+      await Promise.all([
+        this.loadRequirements(),
+        current ? this.loadAnalysisContents(current.id) : Promise.resolve(),
+      ]);
+    } catch (caught) {
+      this.error.set(problemMessage(caught, "The change was not saved."));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  private async actOnAnalysis(operation: () => Promise<unknown>): Promise<void> {
+    this.busy.set(true);
+    this.error.set(null);
+    try {
+      await operation();
+      const current = this.analysis();
+      if (current) {
+        // Reloaded rather than patched in place, for the reason the
+        // requirement list is: the counts move too.
+        await this.loadAnalysisContents(current.id);
+      }
+    } catch (caught) {
+      this.error.set(problemMessage(caught, "The change was not saved."));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
   // ---------------------------------------------------------------- review
 
   protected async approve(requirement: Requirement): Promise<void> {
@@ -641,5 +1055,33 @@ export class RequirementsComponent {
 
   protected filenameFor(evidence: Evidence): string {
     return this.filenames().get(evidence.document_id) ?? "this project";
+  }
+
+  protected carried(requirement: Requirement): boolean {
+    return wasCarriedForward(requirement);
+  }
+
+  protected humanSourced(requirement: Requirement): boolean {
+    return isHumanSourced(requirement);
+  }
+
+  protected analysisSummaryOf(run: AnalysisRun): string {
+    return analysisSummary(run);
+  }
+
+  protected kindOfFinding(item: Finding): string {
+    return findingKindLabel(item.kind);
+  }
+
+  protected severityOf(item: Finding): string {
+    return severityLabel(item.severity);
+  }
+
+  protected anchorOf(item: Finding): string {
+    return anchorLabel(item);
+  }
+
+  protected pageOfFinding(item: Finding): string {
+    return findingPageLabel(item) ?? "in this project's documents";
   }
 }

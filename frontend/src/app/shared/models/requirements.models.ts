@@ -32,8 +32,14 @@ export type RequirementPriority =
   | "wont"
   | "unknown";
 
-/** Which engine produced a requirement. `both` is the strongest signal. */
-export type RequirementSource = "rule" | "model" | "both";
+/**
+ * Which engine produced a requirement.
+ *
+ * `both` is the strongest signal from the documents. `human` is different
+ * in kind: it is a clarification answer somebody promoted, so there is no
+ * document behind it at all. See ADR-0017.
+ */
+export type RequirementSource = "rule" | "model" | "both" | "human";
 
 export type RunStatus =
   | "queued"
@@ -84,6 +90,12 @@ export interface Requirement {
   readonly reviewed_at: string | null;
   readonly review_note: string | null;
   readonly edited_at: string | null;
+  /**
+   * Set when this inherited its decision from the same sentence in an
+   * earlier run. The UI must say "carried forward" rather than present an
+   * inherited approval as a fresh one — nobody reviewed this today.
+   */
+  readonly carried_from_id: string | null;
   readonly evidence: readonly Evidence[];
 }
 
@@ -153,9 +165,29 @@ export function wasEdited(requirement: Requirement): boolean {
   return requirement.statement.trim() !== requirement.original_statement.trim();
 }
 
-/** Can this be approved at all? Unresolved entries cannot. */
+/** Did somebody assert this, rather than a document stating it? */
+export function isHumanSourced(requirement: Requirement): boolean {
+  return requirement.source_engine === "human";
+}
+
+/** Was this decision inherited from an earlier run rather than made now? */
+export function wasCarriedForward(requirement: Requirement): boolean {
+  return requirement.carried_from_id !== null;
+}
+
+/**
+ * Can this be approved at all?
+ *
+ * Unresolved entries cannot: nothing in the documents supports them.
+ * A promoted clarification answer can, despite having no evidence — a
+ * named person asserted it, which is provenance of a different kind rather
+ * than an absence of it. Mirrors the server-side rule.
+ */
 export function canApprove(requirement: Requirement): boolean {
-  return !isUnresolved(requirement) && requirement.evidence.length > 0;
+  if (isUnresolved(requirement)) {
+    return false;
+  }
+  return requirement.evidence.length > 0 || isHumanSourced(requirement);
 }
 
 const KIND_LABELS: Readonly<Record<RequirementKind, string>> = {
@@ -174,6 +206,7 @@ const SOURCE_LABELS: Readonly<Record<RequirementSource, string>> = {
   rule: "Found by rules",
   model: "Found by the agent",
   both: "Found by both",
+  human: "Asserted by a person — no document states this",
 };
 
 export function sourceLabel(source: RequirementSource): string {

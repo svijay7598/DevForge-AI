@@ -144,4 +144,64 @@ export const REQUIREMENTS_STYLES = `
   .profile { display: flex; flex-wrap: wrap; gap: 1.5rem; margin-bottom: 1rem; font-size: 0.9rem; }
   .profile h3 { margin: 0 0 0.3rem; font-size: 0.8rem; text-transform: uppercase; color: var(--text-2); }
   .profile ul { margin: 0; padding-left: 1.1rem; color: var(--text-2); }
+
+  /* ---- analysis: findings and clarification questions ---- */
+
+  .section-head { display: flex; align-items: baseline; gap: 0.75rem; margin: 2rem 0 0.75rem; }
+  .section-head h2 { margin: 0; font-size: 1.1rem; }
+  .section-head p { margin: 0; color: var(--text-2); font-size: 0.85rem; }
+
+  .finding {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 0.85rem 1rem;
+    margin-bottom: 0.75rem;
+    background: var(--surface-1);
+  }
+  /* A dismissed finding stays on the list -- a run whose findings were
+     mostly wrong is worth knowing about -- but must not read as open. */
+  .finding.dismissed { opacity: 0.55; border-style: dashed; }
+  .finding.accepted { border-left: 3px solid var(--ok); }
+
+  .finding header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-bottom: 0.4rem; }
+  .finding h3 { margin: 0; font-size: 0.98rem; flex: 1 1 18rem; }
+  .finding .detail { margin: 0 0 0.5rem; color: var(--text-1); white-space: pre-wrap; }
+  .finding .recommendation { margin: 0 0 0.5rem; color: var(--text-2); font-size: 0.9rem; }
+
+  .chip.severity-critical, .chip.severity-high { border-color: var(--danger); color: var(--danger); }
+  .chip.severity-medium { border-color: var(--warn); }
+  .chip.severity-unknown { color: var(--text-2); }
+
+  /* The anchor is the point of the whole feature, so it is never quiet. */
+  .anchor {
+    display: inline-block;
+    font-size: 0.8rem;
+    color: var(--text-2);
+    border-left: 2px solid var(--accent);
+    padding-left: 0.6rem;
+    margin-bottom: 0.4rem;
+  }
+
+  .question {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 0.85rem 1rem;
+    margin-bottom: 0.75rem;
+    background: var(--surface-1);
+  }
+  .question.answered { border-left: 3px solid var(--accent); }
+  .question.promoted { border-left: 3px solid var(--ok); }
+  .question.dismissed { opacity: 0.55; border-style: dashed; }
+  .question p.ask { margin: 0 0 0.35rem; font-weight: 600; }
+  .question p.why { margin: 0 0 0.5rem; color: var(--text-2); font-size: 0.85rem; }
+  .question .answer {
+    margin: 0 0 0.5rem;
+    padding-left: 0.7rem;
+    border-left: 2px solid var(--accent);
+    white-space: pre-wrap;
+  }
+
+  /* A requirement nobody reviewed today must not look reviewed today. */
+  .carried { border-color: var(--warn); color: var(--warn); }
+  .chip.human { border-color: var(--warn); }
 `;

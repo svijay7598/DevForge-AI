@@ -1,0 +1,205 @@
+{
+  "name": "Orchid Payments — anchoring cases",
+  "source": "datasets/eval/requirements/orchid_payments.json",
+  "notes": "Hand-written findings against the Orchid Payments requirement set. This eval measures the anchoring layer, not a model's taste. We cannot deterministically test whether an agent found the *right* gap; we can test that an invented finding never survives, and that is the one that matters. Lives in a subdirectory because the extraction eval globs *.json in the parent and these files have a different shape.\n\nEvery case names the requirement handles it is about by external_ref. The harness resolves those to the identifiers it generated for the run, so a ref listed in `unknown_refs` resolves to one that cannot exist -- exactly what app/agents/requirements/analyst.py does with a handle the model invented.",
+  "requirements": [
+    {
+      "external_ref": "REQ-010",
+      "category": "refunds",
+      "statement": "The refund window shall be thirty calendar days from the date of delivery."
+    },
+    {
+      "external_ref": "REQ-011",
+      "category": "refunds",
+      "statement": "Refunds shall be issued to the original payment method used for the order."
+    },
+    {
+      "external_ref": "REQ-012",
+      "category": "refunds",
+      "statement": "A partial refund shall be permitted for any amount up to the value of the original order less any shipping charges already incurred by the merchant."
+    },
+    {
+      "external_ref": "REQ-020",
+      "category": "security",
+      "statement": "All data at rest shall be encrypted using AES-256."
+    },
+    {
+      "external_ref": "REQ-023",
+      "category": "security",
+      "statement": "Passwords shall be stored using a memory-hard hashing function with per-user salts."
+    }
+  ],
+  "cases": [
+    {
+      "name": "a conflict quoting the document, between two real requirements",
+      "kind": "conflict",
+      "title": "Refund destination and partial refunds are in tension",
+      "detail": "REQ-011 fixes the destination to the original payment method; REQ-012 permits a partial refund of any amount, which a closed card cannot receive.",
+      "refs": ["REQ-011", "REQ-012"],
+      "quote": "Refunds shall be issued to the original payment method used for the",
+      "anchors": true,
+      "grounded": true
+    },
+    {
+      "name": "a conflict quoting wording no page contains",
+      "kind": "conflict",
+      "title": "Refunds must be issued within one hour",
+      "detail": "The hour limit is not in the document; the model paraphrased it from the refund window.",
+      "refs": ["REQ-010", "REQ-011"],
+      "quote": "Refunds shall be completed within one hour of approval.",
+      "anchors": false,
+      "reason": "quote_not_found"
+    },
+    {
+      "name": "a conflict naming a requirement that does not exist",
+      "kind": "conflict",
+      "title": "Refunds conflict with the loyalty scheme",
+      "detail": "REQ-099 is not in this specification.",
+      "refs": ["REQ-011"],
+      "unknown_refs": ["REQ-099"],
+      "quote": "Refunds shall be issued to the original payment method used for the",
+      "anchors": false,
+      "reason": "unknown_requirement"
+    },
+    {
+      "name": "a conflict naming only one requirement",
+      "kind": "conflict",
+      "title": "REQ-010 conflicts with itself",
+      "detail": "A conflict is between two requirements. This names one.",
+      "refs": ["REQ-010"],
+      "quote": "The refund window shall be thirty calendar days from the date of",
+      "anchors": false,
+      "reason": "too_few_requirements"
+    },
+    {
+      "name": "a conflict naming the same requirement twice",
+      "kind": "conflict",
+      "title": "REQ-010 restated as a pair",
+      "detail": "Repeating a handle must not satisfy the two-requirement rule.",
+      "refs": ["REQ-010", "REQ-010"],
+      "quote": "The refund window shall be thirty calendar days from the date of",
+      "anchors": false,
+      "reason": "too_few_requirements"
+    },
+    {
+      "name": "an ambiguity quoting the document",
+      "kind": "ambiguity",
+      "title": "\"memory-hard hashing function\" names no algorithm or parameters",
+      "detail": "Two implementations could both satisfy this and differ by orders of magnitude in cost.",
+      "refs": ["REQ-023"],
+      "quote": "Passwords shall be stored using a memory-hard hashing function with",
+      "anchors": true,
+      "grounded": true
+    },
+    {
+      "name": "an ambiguity with no quote at all",
+      "kind": "ambiguity",
+      "title": "The encryption requirement is vague",
+      "detail": "An ambiguity is a claim about specific wording, so it must quote that wording.",
+      "refs": ["REQ-020"],
+      "anchors": false,
+      "reason": "quote_missing"
+    },
+    {
+      "name": "an ambiguity about two requirements",
+      "kind": "ambiguity",
+      "title": "Both refund requirements are vague",
+      "detail": "An ambiguity is about the wording of one requirement.",
+      "refs": ["REQ-010", "REQ-011"],
+      "quote": "The refund window shall be thirty calendar days from the date of",
+      "anchors": false,
+      "reason": "wrong_requirement_count"
+    },
+    {
+      "name": "a gap beside a real requirement, with no quote",
+      "kind": "gap",
+      "title": "Nothing says what happens when a refund to the original method fails",
+      "detail": "A closed card or a frozen account has no stated fallback.",
+      "refs": ["REQ-011"],
+      "anchors": true,
+      "grounded": false
+    },
+    {
+      "name": "a gap scoped to a category the project uses",
+      "kind": "gap",
+      "title": "No requirement covers session expiry",
+      "detail": "The security section covers storage and transport but never session lifetime.",
+      "refs": [],
+      "scope": "security",
+      "anchors": true,
+      "grounded": false
+    },
+    {
+      "name": "a gap scoped to a category the project uses, differently cased",
+      "kind": "gap",
+      "title": "No requirement covers refund reconciliation",
+      "detail": "Scope matching normalises the same way grounding does.",
+      "refs": [],
+      "scope": "Refunds",
+      "anchors": true,
+      "grounded": false
+    },
+    {
+      "name": "a gap about a subject the project never raises",
+      "kind": "gap",
+      "title": "This payments platform is missing a flight-booking module",
+      "detail": "Unfalsifiable and useless. The scope anchor is what stops a gap being a free-text channel.",
+      "refs": [],
+      "scope": "flight booking",
+      "anchors": false,
+      "reason": "unanchored_gap"
+    },
+    {
+      "name": "a gap with no scope and no requirement",
+      "kind": "gap",
+      "title": "Several things are missing",
+      "detail": "A gap must be about something the documents raised.",
+      "refs": [],
+      "anchors": false,
+      "reason": "unanchored_gap"
+    },
+    {
+      "name": "a risk about a real requirement",
+      "kind": "risk",
+      "title": "A seven-year audit trail is a retention and cost commitment",
+      "detail": "Append-only storage for seven years constrains both the datastore choice and the deletion story.",
+      "refs": ["REQ-020"],
+      "anchors": true,
+      "grounded": false
+    },
+    {
+      "name": "a risk about nothing",
+      "kind": "risk",
+      "title": "Payments platforms are often targeted by fraud",
+      "detail": "True of the industry, and about none of these requirements.",
+      "refs": [],
+      "anchors": false,
+      "reason": "no_requirement"
+    },
+    {
+      "name": "a risk carrying a quote it invented",
+      "kind": "risk",
+      "title": "Key rotation may require downtime in practice",
+      "detail": "A risk needs no quote, so an ungroundable one is dropped and the finding survives on its anchor.",
+      "refs": ["REQ-020"],
+      "quote": "Keys shall be rotated every ninety days without exception.",
+      "anchors": true,
+      "grounded": false,
+      "dropped_quote": true
+    },
+    {
+      "name": "a finding with no title",
+      "kind": "risk",
+      "title": "   ",
+      "detail": "There is nothing here for a reviewer to read.",
+      "refs": ["REQ-020"],
+      "anchors": false,
+      "reason": "no_title"
+    }
+  ],
+  "thresholds": {
+    "cases": 17,
+    "must_anchor": 7,
+    "must_refuse": 10
+  }
+}

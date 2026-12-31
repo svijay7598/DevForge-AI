@@ -230,10 +230,28 @@ class Requirement(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, Base):
     review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    #: The requirement in an earlier run this one inherited its decision
+    #: from (Phase 6b). Set only when the text was byte-for-byte the same
+    #: after normalisation, so the inherited approval is an approval of the
+    #: same sentence.
+    #:
+    #: Recorded rather than implied because an approval nobody gave *this
+    #: run*, displayed as though they had, is the same class of dishonesty
+    #: as a requirement that cannot name its source. The screen says
+    #: "carried forward"; this column is what lets it.
+    carried_from_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("requirements.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
     organization: Mapped[Organization] = relationship()
     project: Mapped[Project] = relationship()
     run: Mapped[RequirementRun] = relationship(back_populates="requirements")
     reviewed_by: Mapped[User | None] = relationship()
+    carried_from: Mapped[Requirement | None] = relationship(
+        remote_side="Requirement.id", foreign_keys=[carried_from_id]
+    )
     evidence: Mapped[list[RequirementEvidence]] = relationship(
         back_populates="requirement",
         cascade="all, delete-orphan",
@@ -243,6 +261,11 @@ class Requirement(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, Base):
     @property
     def was_edited(self) -> bool:
         return self.statement.strip() != self.original_statement.strip()
+
+    @property
+    def was_carried(self) -> bool:
+        """Did this decision come from an earlier run rather than this one?"""
+        return self.carried_from_id is not None
 
 
 class RequirementEvidence(UUIDPrimaryKeyMixin, TimestampMixin, Base):

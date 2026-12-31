@@ -82,6 +82,12 @@ class RequirementResponse(BaseModel):
     reviewed_at: datetime | None
     review_note: str | None
     edited_at: datetime | None
+    #: Set when this requirement inherited its decision from the same
+    #: sentence in an earlier run. A client must say "carried forward"
+    #: rather than present an inherited approval as a fresh one — nobody
+    #: reviewed this today, and showing otherwise is the same class of
+    #: problem as an ungrounded requirement.
+    carried_from_id: uuid.UUID | None = None
     evidence: list[EvidenceResponse] = Field(default_factory=list)
 
 

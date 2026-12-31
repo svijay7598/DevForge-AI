@@ -10,6 +10,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.v1 import (
+    analysis,
     auth,
     diagnostics,
     documents,
@@ -29,4 +30,6 @@ api_router.include_router(rag.router)
 api_router.include_router(rag.conversation_router)
 api_router.include_router(requirements.router)
 api_router.include_router(requirements.item_router)
+api_router.include_router(analysis.router)
+api_router.include_router(analysis.item_router)
 api_router.include_router(diagnostics.router)

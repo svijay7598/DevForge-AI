@@ -10,8 +10,9 @@ exercised with no credentials, no network and no model.
 
 The invariant this module exists to maintain, stated once:
 
-    **Every requirement whose status is not UNRESOLVED has at least one
-    evidence row naming the document, page and verbatim span it came from.**
+    **Every requirement traces to something outside the model: either an
+    evidence row naming the document, page and verbatim span it came from,
+    or a named person who asserted it.**
 
 Nothing else in the system enforces that. An extractor can propose whatever
 it likes; this is where a proposal either earns a citation or is filed as an
@@ -19,12 +20,21 @@ unresolved question for a person. ``UNRESOLVED`` rows are kept rather than
 dropped on purpose — a list that silently omits what the system could not
 source is a list that reads as more complete than it is, which is the
 expensive failure ``docs/AGENT_DESIGN.md`` warns about.
+
+The second half of that invariant is Phase 6b's. A clarification answer
+promoted to a requirement has no document behind it and cannot have an
+evidence row — ``requirement_evidence.document_id`` is not nullable, and
+inventing a span for it would be exactly the laundering this module exists
+to prevent. It carries ``source_engine = HUMAN`` instead, which is a
+stronger provenance than a citation, not a weaker one: a person put their
+name to it. That is the only case in which a requirement may be approved
+with no evidence rows.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -34,7 +44,6 @@ from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.core.logging import get_logger
 from app.models.document import Document
 from app.models.enums import (
-    DocumentStatus,
     Permission,
     ProjectRole,
     RequirementKind,
@@ -70,6 +79,8 @@ from app.services.grounding import (
     GroundedSpan,
     PageIndex,
 )
+from app.services.source_pages import load_source_pages, readable_documents
+from app.utils.text import normalise_for_match
 
 logger = get_logger(__name__)
 
@@ -202,7 +213,8 @@ class RequirementsService:
         preferences: dict[str, object] = {}
         outcome = await self.extractor.extract(pages=pages, project_preferences=preferences)
 
-        written = self._write(run, outcome, pages)
+        decided = await self._previous_decisions(run)
+        written = self._write(run, outcome, pages, decided)
         status = self._status_for(outcome, written)
         return self._finish(run, written, error=outcome.error, status=status, outcome=outcome)
 
@@ -282,7 +294,7 @@ class RequirementsService:
                 "It cannot be approved. Resolve it in the source document and run extraction "
                 "again, or reject it."
             )
-        if not requirement.evidence:
+        if not requirement.evidence and requirement.source_engine != RequirementSource.HUMAN:
             raise ValidationError(
                 "This requirement has no supporting evidence recorded and cannot be approved."
             )
@@ -373,6 +385,7 @@ class RequirementsService:
         run: RequirementRun,
         outcome: ExtractionOutcome,
         pages: list[SourcePage],
+        decided: Mapping[str, Requirement] | None = None,
     ) -> list[Requirement]:
         """Ground every candidate, then persist. This is the guard.
 
@@ -388,6 +401,7 @@ class RequirementsService:
         for candidate in outcome.candidates[:MAX_REQUIREMENTS_PER_RUN]:
             span = index.ground(candidate.quote, candidate.locator)
             requirement = self._requirement(run, candidate, ordinal, span)
+            _carry_forward(requirement, (decided or {}).get(_match_key(requirement)))
             written.append(requirement)
             ordinal += 1
 
@@ -468,6 +482,37 @@ class RequirementsService:
             if span is not None:
                 requirement.evidence.append(_evidence(run.organization_id, span))
         return requirement
+
+    async def _previous_decisions(self, run: RequirementRun) -> dict[str, Requirement]:
+        """Decisions from the run before this one, keyed by statement.
+
+        Keyed on the *text*, normalised the same way grounding and merging
+        normalise it, rather than on ``external_ref``. That is the whole
+        decision: matching on REQ-010 would carry an approval across
+        exactly the rewording where it should not survive, because the
+        reviewer approved a sentence, not a number.
+
+        Only ``APPROVED`` and ``REJECTED`` are carried. A rejection is a
+        decision about the same sentence and re-proposing it makes the
+        reviewer redo work they have done. ``UNRESOLVED`` is never carried:
+        it is a property of the run, recomputed every time.
+        """
+        recent = await self.runs.list_for_project(run.project_id, limit=2)
+        previous = next((item for item in recent if item.id != run.id), None)
+        if previous is None:
+            return {}
+
+        earlier = await self.requirements.list_for_project(
+            previous.project_id, run_id=previous.id, limit=MAX_REQUIREMENTS_PER_RUN
+        )
+        decided: dict[str, Requirement] = {}
+        for item in earlier:
+            if item.status not in (RequirementStatus.APPROVED, RequirementStatus.REJECTED):
+                continue
+            # First wins: a document stating the same sentence twice gets
+            # one decision, not whichever copy happened to be read last.
+            decided.setdefault(_match_key(item), item)
+        return decided
 
     def _finish(
         self,
@@ -570,49 +615,46 @@ class RequirementsService:
         return project
 
     async def _readable_documents(self, project_id: uuid.UUID) -> list[Document]:
-        """Documents whose text has actually been extracted.
-
-        Filtered in SQL rather than in Python so the bound applies to ready
-        documents: a project with two hundred failed uploads and one good
-        one would otherwise fill the page with the failures and return
-        nothing to read.
-        """
-        documents = await self.documents.list_for_project(
-            project_id=project_id, status=DocumentStatus.READY.value, limit=MAX_DOCUMENTS_PER_RUN
-        )
-        return list(documents)
+        return await readable_documents(self.documents, project_id, limit=MAX_DOCUMENTS_PER_RUN)
 
     async def _load_pages(self, project_id: uuid.UUID) -> list[SourcePage]:
-        """Every page of every processed document, in a stable order.
+        return await load_source_pages(
+            self.documents, self.pages, project_id, max_pages=MAX_PAGES_PER_RUN
+        )
 
-        Read through the repositories rather than with one join so the
-        organisation predicate sits on each statement, per ADR-0008. The
-        cost is one query per document; the benefit is that a document id
-        from another tenant yields nothing rather than yielding rows.
-        """
-        documents = await self._readable_documents(project_id)
-        pages: list[SourcePage] = []
 
-        for document in sorted(documents, key=lambda item: item.filename):
-            fidelity = document.pagination_fidelity or "none"
-            for page in await self.pages.list_for_document(document.id):
-                if len(pages) >= MAX_PAGES_PER_RUN:
-                    logger.warning(
-                        "requirements.page_limit_reached",
-                        project_id=str(project_id),
-                        limit=MAX_PAGES_PER_RUN,
-                    )
-                    return pages
-                pages.append(
-                    SourcePage(
-                        document_id=document.id,
-                        document_filename=document.filename,
-                        pagination_fidelity=fidelity,
-                        page_number=page.page_number,
-                        text=page.text,
-                    )
-                )
-        return pages
+def _match_key(requirement: Requirement) -> str:
+    """What makes two requirements "the same requirement" across runs.
+
+    The extractor's own words, normalised. ``original_statement`` rather
+    than ``statement`` so a reviewer's edit does not detach a requirement
+    from the sentence the document actually contains.
+    """
+    return normalise_for_match(requirement.original_statement)
+
+
+def _carry_forward(requirement: Requirement, previous: Requirement | None) -> None:
+    """Inherit a decision already made about this exact sentence.
+
+    Three properties, each deliberate:
+
+    * **Only unchanged text carries.** A reworded requirement is a
+      different requirement and comes back ``PROPOSED``.
+    * **The reviewer and the date carry too.** An approval shown as though
+      it were made this run is the same class of dishonesty as an
+      ungrounded requirement — so the original name and timestamp travel
+      with it, and ``carried_from_id`` lets the screen say "carried
+      forward" rather than implying somebody looked at this today.
+    * **Nothing carries onto an unresolved entry.** It was not sourced this
+      time; an old approval cannot vouch for that.
+    """
+    if previous is None or requirement.status == RequirementStatus.UNRESOLVED:
+        return
+    requirement.status = previous.status
+    requirement.reviewed_by_id = previous.reviewed_by_id
+    requirement.reviewed_at = previous.reviewed_at
+    requirement.review_note = previous.review_note
+    requirement.carried_from_id = previous.id
 
 
 def _evidence(organization_id: uuid.UUID, span: GroundedSpan) -> RequirementEvidence:

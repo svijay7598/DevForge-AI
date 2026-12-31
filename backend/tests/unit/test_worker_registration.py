@@ -66,11 +66,12 @@ class TestWorkerRegistration:
             "Add them to the worker command in docker-compose.yml."
         )
 
-    def test_the_known_task_modules_are_both_present(self) -> None:
-        """Pins the two that exist, so deleting the glob cannot pass vacuously."""
+    def test_the_known_task_modules_are_all_present(self) -> None:
+        """Pins the set that exists, so deleting the glob cannot pass vacuously."""
         assert task_modules() == {
             "app.workers.document_tasks",
             "app.workers.requirement_tasks",
+            "app.workers.analysis_tasks",
         }
 
     def test_the_worker_is_told_about_its_broker(self) -> None:
